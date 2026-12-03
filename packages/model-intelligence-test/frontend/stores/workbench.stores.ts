@@ -200,13 +200,16 @@ export function createWorkbench(sessionId: string, transport: ModelIntelligenceT
   }
 
   const actions: Workbench['actions'] = {
-    openDraft,
+    openDraft() {
+      customDomain.resetSource();
+      openDraft();
+    },
     openRecord,
     openFeature,
     activateTab(id) { if (workbench.getState().tabs.some(tab => tab.id === id)) workbench.setState({ activeTab: id }); },
     closeTab(id) {
       if (id !== 'draft') { removeTab(id); return; }
-      const close = (): void => { draft.setState(emptyDraft(), true); removeTab(id); };
+      const close = (): void => { customDomain.resetSource(); draft.setState(emptyDraft(), true); removeTab(id); };
       const value = draft.getState();
       if (value.dirty) { guardDirty(close); return; }
       if (value.name.trim() || value.selected.length || value.body || value.presetId || value.kind !== 'fingerprint') {
@@ -224,7 +227,7 @@ export function createWorkbench(sessionId: string, transport: ModelIntelligenceT
         const initialCustom = value.kind === 'custom' && state.kind !== 'custom' && !state.presetId && builtin;
         return { ...value, ...(initialCustom ? { presetId: builtin.id, body: builtin.body, dirty: false } : {}), error: undefined, ...(value.body !== undefined && !initialCustom ? { dirty: value.body !== base } : {}) };
       }); };
-      if (value.kind !== undefined && value.kind !== draft.getState().kind) guardDirty(apply); else apply();
+      if (value.kind !== undefined && value.kind !== draft.getState().kind) guardDirty(() => { customDomain.resetSource(); apply(); }); else apply();
     },
     toggleModel(key) {
       if (!models.getState().items.some(item => item.key === key)) return;

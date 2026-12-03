@@ -12,6 +12,9 @@ export function createCustomDomain(transport: ModelIntelligenceTransport) {
   let disposed = false;
   let active: {attemptId: string; runId: string} | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  function resetSource(): void {
+    store.setState(state => ({ draft: { ...state.draft, sourceSelectionId: undefined, sourceRecordId: undefined, a6Models: [], protocols: {}, a6Tokens: [], tokens: [], error: undefined } }));
+  }
   const terminalSince = new Map<string, number>();
   const requests = new Map<string, number>();
   function setEntry(id: string, update: Partial<CustomRunDetailEntry>): void {
@@ -80,7 +83,9 @@ export function createCustomDomain(transport: ModelIntelligenceTransport) {
       store.setState(state => ({ draft: { ...state.draft, ...value, error: undefined } }));
     },
     removeA6Model(key: string): void {
-      store.setState(state => ({ draft: { ...state.draft, a6Models: state.draft.a6Models.filter(model => `${model.channelId}:${model.model}` !== key), error: undefined } }));
+      const a6Models = store.getState().draft.a6Models.filter(model => `${model.channelId}:${model.model}` !== key);
+      if (!a6Models.length) { resetSource(); return; }
+      store.setState(state => ({ draft: { ...state.draft, a6Models, error: undefined } }));
     },
     /** key=null applies the protocol to every a6api channel in the draft (batch); otherwise one channel. */
     setProtocol(key: string | null, api: A6Protocol): void {
@@ -89,7 +94,7 @@ export function createCustomDomain(transport: ModelIntelligenceTransport) {
     toggleToken(tokenId: number): void {
       store.setState(state => ({ draft: { ...state.draft, tokens: state.draft.tokens.includes(tokenId) ? state.draft.tokens.filter(id => id !== tokenId) : [...state.draft.tokens, tokenId], error: undefined } }));
     },
-    resetSource(): void { store.setState(state => ({ draft: { ...state.draft, sourceSelectionId: undefined, sourceRecordId: undefined, a6Models: [], protocols: {}, a6Tokens: [], tokens: [], error: undefined } })); },
+    resetSource,
     watch(attemptId: string | undefined, runId: string | undefined): void {
       const next = attemptId && runId ? { attemptId, runId } : undefined;
       if (active?.attemptId === next?.attemptId && active?.runId === next?.runId) return;
