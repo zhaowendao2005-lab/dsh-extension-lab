@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         a6api · 模型智能测试 v3
 // @namespace    dsh.model-intelligence-test
-// @version      3.3.1
+// @version      3.3.2
 // @description  在市场与令牌表格中提供勾选列，把所选渠道与测试令牌一次性发送给本机 DSH；不执行站点写操作，不读取或导出 API 密钥。
 // @match        https://a6api.vip/*
 // @match        https://www.a6api.vip/*
@@ -32,7 +32,8 @@
   // Only these response fields enter the cache. Never observe key/reveal/copy endpoints,
   // React internals, authorization headers, or complete token objects.
   const SESSION_KEY = 'a6api_session_user_id';
-  const SCRIPT_VERSION = '3.3.1';
+  const SCRIPT_VERSION = '3.3.2';
+  const ACCOUNT_UNCONFIRMED = '插件尚未识别到当前 a6api 账号';
   const PREFIX = 'mit-a6-v3:';
   const CONFIG_KEY = 'mit-a6-config-v3';
   const SEND_TIMEOUT_MS = 12000;
@@ -42,21 +43,21 @@
   const modelCache = new Map();
   let displayExchangeRate; // Public /api/status usd_exchange_rate; never channel-ratio FX.
   const tokenCache = new Map();
-  const siteRequests = new Set();
   let selectedTokens = new Map();
   // Whether the folded group of test tokens is open. Persisted per account: the fold is a view
   // preference, and a different a6api account has a different test-token list.
   let foldState = { expanded: false };
   let visibleCounts = { models: 0, tokens: 0 };
-  let accountId = sessionId();
+  let observedSession = sessionId();
+  let accountId = observedSession;
   let epoch = 0;
+  // Order site account responses by request start, not by when their bodies finish parsing.
+  let accountRequestSequence = 0;
+  let appliedAccountSequence = 0;
   let config = null;
   let status = '先在连接设置中填写 DSH 地址与导入口令';
   let busy = false;
   let scanTimer;
-  let lastFallbackCheck = 0;
-  let observedSession = sessionId();
-  const originalFetch = window.fetch.bind(window);
 
   function positiveId(value) {
     const n = Number(value);
@@ -151,61 +152,55 @@
     id = String(positiveId(id) || '');
     if (id === accountId) return;
     epoch += 1;
-    for (const controller of siteRequests) controller.abort();
-    siteRequests.clear();
     selectedModels.clear();
     modelCache.clear();
     tokenCache.clear();
     accountId = id;
     selectedTokens.clear();
     foldState = { expanded: false };
-    if (accountId) { loadTokens(); loadFold(); }
-    status = accountId ? `当前账号 #${accountId}，勾选后发送` : '请先登录 a6api';
+    visibleCounts = { models: 0, tokens: 0 };
+    status = id ? `当前账号 #${id}，勾选后发送` : ACCOUNT_UNCONFIRMED;
+    if (id) { loadTokens(); loadFold(); }
     scheduleScan();
     render();
+    if (id && uiReady) reportVersion();
   }
-  let accountCheckPromise = null;
-  function checkAccount(force = false) {
-    if (accountCheckPromise) return accountCheckPromise;
-    const pending = resolveAccount(force);
-    accountCheckPromise = pending;
-    pending.finally(() => { if (accountCheckPromise === pending) accountCheckPromise = null; });
-    return pending;
-  }
-  async function resolveAccount(force) {
-    if (disposed) return false;
+  function syncSession() {
     const fromSession = sessionId();
-    if (fromSession !== observedSession) {
-      observedSession = fromSession;
-      acceptAccount(fromSession); // Removal/logout invalidates the previous page's caches immediately.
+    if (fromSession === observedSession) return;
+    observedSession = fromSession;
+    appliedAccountSequence = accountRequestSequence;
+    acceptAccount(fromSession);
+  }
+  function observeAccount(kind, body, sequence, statusCode) {
+    if (kind === 'logout') {
+      if (body?.success !== true) return;
+      // A completed logout invalidates even checks started while logout was in flight.
+      appliedAccountSequence = accountRequestSequence;
+      acceptAccount('');
+      return;
     }
-    if (fromSession) { acceptAccount(fromSession); return true; }
-    if (accountId && !force && Date.now() - lastFallbackCheck < 15000) return true;
-    lastFallbackCheck = Date.now();
-    const generation = epoch;
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 8000);
-    siteRequests.add(controller);
-    try {
-      const response = await originalFetch('/api/user/self', {
-        credentials: 'same-origin', headers: { accept: 'application/json', ...(accountId ? { 'New-Api-User': accountId } : {}) }, signal: controller.signal,
-      });
-      const body = await response.json();
-      if (generation !== epoch || disposed) return false;
-      if (!response.ok || body?.success === false) { acceptAccount(''); return false; }
-      acceptAccount(sessionId() || body?.data?.id || body?.id);
-      return !!accountId;
-    } catch {
-      if (!disposed) { status = '无法确认登录账号，请登录后重试'; render(); }
-      return false;
-    } finally { clearTimeout(timer); siteRequests.delete(controller); }
+    if (sequence <= appliedAccountSequence) return;
+    if (isAccountRejection(kind, statusCode)) {
+      appliedAccountSequence = sequence;
+      acceptAccount('');
+      return;
+    }
+    const id = body?.data?.id;
+    if (body?.success !== true || (typeof id !== 'number' && typeof id !== 'string') || !positiveId(id)) return;
+    appliedAccountSequence = sequence;
+    acceptAccount(id);
   }
 
-  // Observe only requests made by the site; do not crawl pages or enumerate tokens.
+  // Observe only requests made by the site; never probe /api/user/self without a session ID.
   function cacheKind(url, method) {
     try {
       const parsed = new URL(url, siteOrigin);
-      if (parsed.origin !== siteOrigin || String(method || 'GET').toUpperCase() !== 'GET') return '';
+      const verb = String(method || 'GET').toUpperCase();
+      if (parsed.origin !== siteOrigin) return '';
+      if (/^\/api\/user\/logout\/?$/.test(parsed.pathname) && (verb === 'GET' || verb === 'POST')) return 'logout';
+      if (verb !== 'GET') return '';
+      if (/^\/api\/user\/self\/?$/.test(parsed.pathname)) return 'account';
       if (parsed.pathname === '/api/status') return 'status';
       if (/^\/api\/marketplace\/(?:public\/)?channels(?:\/search)?\/?$/.test(parsed.pathname)) return 'model';
       if (/^\/api\/token(?:\/search)?\/?$/.test(parsed.pathname)) return 'token';
@@ -239,16 +234,30 @@
     }
     scheduleScan();
   }
+  function siteRequest(kind) {
+    if (!kind) return null;
+    const isAccount = kind === 'account' || kind === 'logout';
+    return { kind, epoch, sequence: isAccount ? ++accountRequestSequence : 0 };
+  }
+  function observeResponse(request, statusCode, body) {
+    if (disposed) return;
+    syncSession();
+    if (request.sequence) observeAccount(request.kind, body, request.sequence, statusCode);
+    else cacheResponse(request.kind, body, request.epoch);
+  }
+  function isAccountRejection(kind, statusCode) {
+    return kind === 'account' && (statusCode === 401 || statusCode === 403);
+  }
   function observeSiteRequests() {
     try {
       const page = typeof unsafeWindow === 'object' ? unsafeWindow : window;
       const fetchBefore = page.fetch;
       const fetchHook = function (input, init) {
-        const generation = epoch;
-        const kind = cacheKind(typeof input === 'string' ? input : (input?.url ?? input?.href), init?.method ?? input?.method);
+        const request = siteRequest(cacheKind(typeof input === 'string' ? input : (input?.url ?? input?.href), init?.method ?? input?.method));
         const pending = Reflect.apply(fetchBefore, this, arguments);
-        if (kind) pending.then(response => {
-          if (response.ok) response.clone().json().then(data => cacheResponse(kind, data, generation)).catch(() => {});
+        if (request) pending.then(response => {
+          if (isAccountRejection(request.kind, response.status)) observeResponse(request, response.status);
+          else if (response.ok) response.clone().json().then(data => observeResponse(request, response.status, data)).catch(() => {});
         }).catch(() => {});
         return pending;
       };
@@ -260,16 +269,18 @@
         const openBefore = proto.open;
         const sendBefore = proto.send;
         const openHook = function (method, url) {
-          requests.set(this, { kind: cacheKind(url, method), generation: epoch });
-          return Reflect.apply(openBefore, this, arguments);
+          const result = Reflect.apply(openBefore, this, arguments);
+          requests.set(this, cacheKind(url, method));
+          return result;
         };
         const sendHook = function () {
-          const info = requests.get(this);
-          if (info?.kind) this.addEventListener('load', () => {
+          const request = siteRequest(requests.get(this));
+          if (request) this.addEventListener('load', () => {
+            if (isAccountRejection(request.kind, this.status)) { observeResponse(request, this.status); return; }
             if (this.status < 200 || this.status >= 300) return;
             try {
               const data = this.responseType === 'json' ? this.response : JSON.parse(this.responseText);
-              cacheResponse(info.kind, data, info.generation);
+              observeResponse(request, this.status, data);
             } catch { /* Not a JSON response. */ }
           }, { once: true });
           return Reflect.apply(sendBefore, this, arguments);
@@ -441,8 +452,11 @@
       if (input.checked !== checked) input.checked = checked;
       if (input.disabled !== !row) input.disabled = !row;
       const title = row ? (kind === 'model' ? `选择 ${row.model} / 渠道 #${row.channelId}` : `选择测试令牌 ${row.name} (#${row.id})`)
-        : '无法确认行身份，请登录或通过站点翻页/刷新列表；不读取密钥';
+        : !accountId ? ACCOUNT_UNCONFIRMED
+          : kind === 'model' ? '无法确认此行的渠道，请通过站点翻页或刷新列表'
+            : '无法确认此行的令牌，请通过站点翻页或刷新列表；不读取密钥';
       if (input.title !== title) input.title = title;
+      if (cell.title !== title) cell.title = title;
       if (input.getAttribute('aria-label') !== title) input.setAttribute('aria-label', title);
     }
     applyFold(table, kind);
@@ -604,7 +618,8 @@
   async function send(kind = 'fingerprint') {
     if (busy) return;
     if (!config) { status = '先在连接设置中填写 DSH 地址与导入口令'; render(); return; }
-    if (!accountId) { status = '请先登录 a6api'; render(); return; }
+    syncSession();
+    if (!accountId) { status = ACCOUNT_UNCONFIRMED; render(); return; }
     if (!selectedModels.size || !selectedTokens.size) { status = '请分别选择至少一个渠道和测试令牌'; render(); return; }
     busy = true;
     render();
@@ -654,7 +669,7 @@
     <div class="title"><span>模型智能测试 · a6api</span><button class="mini" data-collapse type="button" aria-label="收起卡片">−</button></div>
     <div class="body">
       <p class="count" data-count></p>
-      <p class="hint">先到令牌页选择测试令牌，再到市场选渠道。若行被禁选，请通过站点翻页或刷新列表建立响应缓存；只保存令牌 ID 与名称。</p>
+      <p class="hint">先到令牌页选择测试令牌，再到市场选渠道。账号已识别但个别行不可选时，可通过站点翻页或刷新列表。只保存令牌 ID 与名称。</p>
       <div class="row"><button data-send class="primary" type="button">发送到指纹测试</button><button data-send-custom type="button">发送到自定义测试</button><button data-clear type="button">清空渠道选择</button></div>
       <div class="row"><button data-fold type="button">折叠测试令牌</button></div>
       <p class="status" data-status role="status" aria-live="polite"></p>
@@ -693,7 +708,7 @@
   }
   function render() {
     if (!uiReady) return;
-    const count = `账号 ${accountId ? `#${accountId}` : '未登录'}\n渠道：本页可选 ${visibleCounts.models}，累计已选 ${selectedModels.size}\n令牌：本页可选 ${visibleCounts.tokens}，累计已选 ${selectedTokens.size}`;
+    const count = `${accountId ? `账号 #${accountId}` : ACCOUNT_UNCONFIRMED}\n渠道：本页可选 ${visibleCounts.models}，累计已选 ${selectedModels.size}\n令牌：本页可选 ${visibleCounts.tokens}，累计已选 ${selectedTokens.size}`;
     if (ui('[data-count]').textContent !== count) ui('[data-count]').textContent = count;
     if (ui('[data-status]').textContent !== status) ui('[data-status]').textContent = status;
     ui('[data-send]').disabled = busy;
@@ -756,7 +771,7 @@
   listen(window, 'resize', () => { const rect = host.getBoundingClientRect(); clampPosition(rect.left, rect.top); saveLayout(); });
   listen(ui('details'), 'toggle', () => { const rect = host.getBoundingClientRect(); clampPosition(rect.left, rect.top); saveLayout(); });
   listen(window, 'storage', event => {
-    if (event.key === SESSION_KEY) { checkAccount(true); return; }
+    if (event.key === SESSION_KEY || event.key === null) syncSession();
     if (event.storageArea === localStorage && event.key === storageKey('tokens')) { loadTokens(); scheduleScan(); render(); }
     if (event.storageArea === localStorage && event.key === storageKey('fold')) { loadFold(); scheduleScan(); render(); }
     if (event.key === layoutKey) {
@@ -765,11 +780,11 @@
       applyLayout();
     }
   });
-  listen(window, 'api-session', () => checkAccount(true));
-  listen(window, 'focus', () => { checkAccount(true); scheduleScan(); });
+  listen(window, 'api-session', syncSession);
+  listen(window, 'focus', () => { syncSession(); scheduleScan(); });
   listen(window, 'popstate', scheduleScan);
   listen(window, 'hashchange', scheduleScan);
-  listen(document, 'visibilitychange', () => { if (!document.hidden) { checkAccount(true); scheduleScan(); } });
+  listen(document, 'visibilitychange', () => { if (!document.hidden) { syncSession(); scheduleScan(); } });
 
   // 一次性连接：DSH 面板给出 https://a6api.vip/#mit-a6=<base64>，读一次即存并立刻从地址栏抹掉，
   // 免得导入口令留在历史记录或被复制分享出去。
@@ -793,15 +808,14 @@
     ui('[data-intake]').value = config.intake;
     status = `连接设置就绪：${config.origin}；勾选后选择发送到指纹测试或自定义测试`;
   }
+  syncSession();
   reportVersion();
   uiReady = true;
   applyLayout();
   render();
-  checkAccount(true);
   scheduleScan();
-  // SessionStorage changes in this tab do not fire "storage". This bounded watchdog detects
-  // account switches; it never talks to DSH, and sending stays a single user-initiated request.
-  const watchdog = setInterval(() => { checkAccount(); }, 1000);
+  // Same-tab changes to the legacy session key do not fire "storage"; this checks memory only.
+  const watchdog = setInterval(syncSession, 1000);
   listen(window, 'pagehide', event => {
     disposed = true;
     epoch += 1;
@@ -809,7 +823,6 @@
     clearInterval(watchdog);
     observer.disconnect();
     lifecycle.abort();
-    for (const controller of siteRequests) controller.abort();
     for (const cleanup of cleanupHooks.reverse()) { try { cleanup(); } catch { /* Page is unloading. */ } }
     for (const cell of document.querySelectorAll('[data-mit-a6-cell]')) cell.remove();
     for (const tr of document.querySelectorAll('tr[data-mit-a6-hidden]')) { tr.style.display = ''; tr.removeAttribute('data-mit-a6-hidden'); }
