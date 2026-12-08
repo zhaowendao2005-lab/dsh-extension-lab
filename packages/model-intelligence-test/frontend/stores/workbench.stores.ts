@@ -282,6 +282,19 @@ export function createWorkbench(sessionId: string, transport: ModelIntelligenceT
       if (mode === 'webview') attempt('打开成果失败', work);
       return work;
     },
+    openCustomFile(runId, path, mode) {
+      const context = customContext(runId);
+      if (!context) return;
+      const title = mode === 'webview' ? path : undefined;
+      const work = customDomain.openOutput(context.attemptId, runId, mode, undefined, title, path).then(result => {
+        if (result.opened || disposed) return;
+        if (mode === 'reveal') throw new Error('文件管理器未能定位该文件');
+        if (customContext(runId)?.attemptId === context.attemptId) {
+          return customDomain.openOutput(context.attemptId, runId, 'preview', undefined, undefined, path);
+        }
+      });
+      attempt(mode === 'reveal' ? '定位文件失败' : '打开文件失败', work);
+    },
     fetchCustomPreview(attemptId, runId) { return customDomain.openOutput(attemptId, runId, 'preview'); },
     openChannelInBrowser(attemptId, runId) { return customDomain.openOutput(attemptId, runId, 'browser'); },
     continueCustomRun(runId) { const context = customContext(runId); if (context) customDomain.runAction(context.attemptId, runId, 'continue', () => evaluationsDomain.refreshAttempt(context.attemptId)); },

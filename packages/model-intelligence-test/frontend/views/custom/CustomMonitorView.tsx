@@ -77,7 +77,7 @@ export function CustomMonitorView({ record, rows, selectedRunId, resultOnly, fil
           return <tr key={id} className={selectedRunId === id ? 'is-selected' : ''} aria-selected={selectedRunId === id}>
           <th scope="row" className="mit-col-model"><button type="button" className="mit-custom-model-button" aria-label={`查看 ${modelLabel(model)} 的执行详情`} onClick={() => onSelectRun(id)}><strong>{summary.target.displayName || modelLabel(model)}</strong><span>{summary.target.kind === 'a6api' ? `a6api · 渠道 #${summary.target.channelId ?? '—'}` : providerLabel(model)}</span></button></th>
           {renderChannelActions && <td className="mit-col-channel-actions">{renderChannelActions(model) ?? '—'}</td>}
-          <td className="mit-col-phase"><CustomPhaseBadge phase={summary.phase} />{summary.error && <span className="mit-custom-row-error" title={summary.error.message}>{summary.error.message}</span>}</td>
+          <td className="mit-col-phase"><CustomPhaseBadge phase={summary.phase} autoRetries={summary.autoRetries} />{summary.error && <span className="mit-custom-row-error" title={summary.error.message}>{summary.error.message}</span>}</td>
           <td className="mit-col-req">{count(summary.usage.requestCount)}</td>
           <td className="mit-col-tokens"><span>{count(summary.usage.inputTokens)}</span><span className="mit-custom-cell-sub">{count(summary.usage.outputTokens)}</span></td>
           <td className="mit-col-metric">{millis(summary.metrics.ttftMs)}</td><td className="mit-col-metric">{decimal(summary.metrics.modelTokensPerSecond)}</td><td className="mit-col-metric">{decimal(summary.metrics.endToEndTokensPerSecond)}</td>

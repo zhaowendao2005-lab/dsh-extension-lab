@@ -26,6 +26,12 @@ const TEXT_FORMATS = new Map([
 const FORMATS = new Set(TEXT_FORMATS.values());
 const PREVIEW_CSP = "default-src 'none';script-src 'unsafe-inline';style-src 'unsafe-inline';img-src data: blob:;font-src data:;connect-src 'none';media-src data: blob:;object-src 'none';frame-src 'none';form-action 'none';base-uri 'none';navigate-to 'none'";
 
+// Only for srcdoc in an iframe with sandbox="allow-scripts" and no same-origin permission.
+function isolatedPreview(content, path) {
+  const html = `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${PREVIEW_CSP}"><meta name="referrer" content="no-referrer">\n${content}`;
+  return { html, path };
+}
+
 class SandboxError extends Error {
   constructor(code, message) {
     super(message);
@@ -311,6 +317,12 @@ async function makeSandbox(root, identity, onFile, signal) {
     await visit(root, '', 0);
     return { files: files.sort((a, b) => a.path.localeCompare(b.path)), bytes, directories };
   };
+  const listedPath = async value => {
+    const relative = relativePath(value);
+    const { files } = await scan();
+    if (!files.some(file => file.path === relative)) fail('FILE_NOT_FOUND', 'The requested sandbox file is not in the file list.');
+    return relative;
+  };
   const openFile = async (value, extra) => {
     const target = await resolve(value, {}, extra);
     regularFile(target.stat);
@@ -513,16 +525,24 @@ async function makeSandbox(root, identity, onFile, signal) {
       const read = await readBuffer(value);
       return { path: read.relative, text: utf8(read.buffer), previewable: formatOf(read.relative) === 'html' && !protectedPath(read.relative) };
     }),
+    fileForReveal: value => run(async () => {
+      const target = await openFile(await listedPath(value));
+      try { return { path: target.relative, absolute: target.absolute }; } finally { await target.handle.close(); }
+    }),
+    previewFile: value => run(async () => {
+      const { relative, buffer } = await readBuffer(await listedPath(value));
+      const format = TEXT_FORMATS.get(path.posix.extname(relative).toLowerCase());
+      if (format === 'html' && !protectedPath(relative)) return isolatedPreview(utf8(buffer), relative);
+      const text = new TextDecoder().decode(buffer).replace(/[&<>]/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[char]));
+      return isolatedPreview(`<pre style="white-space:pre-wrap;overflow-wrap:anywhere">\n${text}</pre>`, relative);
+    }),
     output: () => run(() => outputInternal()),
     validateOutput: () => run(() => outputInternal()),
     preview: () => run(async () => {
       const output = await outputInternal();
       if (output.validation !== 'valid' || output.format !== 'html') return null;
       const read = await readBuffer(output.relativePath);
-      // This string is only for srcdoc in an iframe sandbox="allow-scripts" WITHOUT
-      // allow-same-origin. Never serve/open the raw untrusted HTML at a Host origin.
-      const html = `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${PREVIEW_CSP}"><meta name="referrer" content="no-referrer">\n${utf8(read.buffer)}`;
-      return { html, path: output.relativePath };
+      return isolatedPreview(utf8(read.buffer), output.relativePath);
     }),
   };
 }

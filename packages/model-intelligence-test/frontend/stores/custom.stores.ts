@@ -110,19 +110,19 @@ export function createCustomDomain(transport: ModelIntelligenceTransport) {
       try { const file = await readFile(transport, { attemptId, runId, path }); if (!disposed && requests.get(`${id}:file`) === request) setEntry(id, { file, fileLoading: false }); }
       catch (error) { if (!disposed && requests.get(`${id}:file`) === request) setEntry(id, { fileLoading: false, error: error instanceof Error ? error.message : '读取文件失败' }); }
     },
-    async openOutput(attemptId: string, runId: string, mode: 'preview' | 'vscode' | 'reveal' | 'browser' | 'webview', application?: string, title?: string) {
+    async openOutput(attemptId: string, runId: string, mode: 'preview' | 'vscode' | 'reveal' | 'browser' | 'webview', application?: string, title?: string, path?: string) {
       const id = keyOf(attemptId, runId);
       setEntry(id, { previewLoading: true, error: undefined });
-      if (mode === 'preview') store.setState({ preview: { open: true, loading: true, html: null, path: null, label: runId } });
+      if (mode === 'preview') store.setState({ preview: { open: true, loading: true, html: null, path: path ?? null, label: path === undefined ? '成果预览' : '文件预览' } });
       try {
-        const result = await openOutput(transport, { attemptId, runId, mode, ...(application ? { application } : {}), ...(title ? { title } : {}) });
+        const result = await openOutput(transport, { attemptId, runId, mode, ...(application ? { application } : {}), ...(title ? { title } : {}), ...(path !== undefined ? { path } : {}) });
         setEntry(id, { previewLoading: false, previewPath: result.path });
-        if (mode === 'preview' && !disposed) store.setState({ preview: { open: true, loading: false, html: result.html ?? null, path: result.path ?? null, label: runId } });
+        if (mode === 'preview' && !disposed) store.setState({ preview: { open: true, loading: false, html: result.html ?? null, path: result.path ?? null, label: path === undefined ? '成果预览' : '文件预览' } });
         return result;
       } catch (error) {
         const message = error instanceof Error ? error.message : '打开成果失败';
         setEntry(id, { previewLoading: false, error: message });
-        if (mode === 'preview' && !disposed) store.setState({ preview: { open: true, loading: false, html: null, path: null, label: runId, error: message } });
+        if (mode === 'preview' && !disposed) store.setState({ preview: { open: true, loading: false, html: null, path: path ?? null, label: path === undefined ? '成果预览' : '文件预览', error: message } });
         throw error;
       }
     },

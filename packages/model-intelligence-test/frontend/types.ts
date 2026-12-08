@@ -100,6 +100,7 @@ export interface CustomRunSummary {
  continuations?: number;
  /** In-place retries of this run; each earlier failure stays in the ledger for reconciliation. */
  retries?: number;
+ autoRetries?: number;
  retryHistory?: CustomRetryTrail[];
 }
 export interface CustomRetryTrail { at: number; phase: string; code: string | null; message: string | null; startedAt: number | null; finishedAt: number | null; requestCount: number; executionIds?: string[] }
@@ -218,7 +219,7 @@ export interface ModelIntelligenceTransport extends CatalogTransport {
  attemptRetry(request: {attemptId: string; model: {provider: string; id: string}}): Promise<AttemptViewResult>;
  customRunDetail(request: {attemptId: string; runId: string; revision?: number}): Promise<CustomRunDetailResult>;
  customFileRead(request: {attemptId: string; runId: string; path: string}): Promise<CustomFileReadResult>;
- customOutputOpen(request: {attemptId: string; runId: string; mode?: 'preview' | 'vscode' | 'reveal' | 'browser' | 'webview'; application?: string; title?: string}): Promise<CustomOutputOpenResult>;
+ customOutputOpen(request: {attemptId: string; runId: string; mode?: 'preview' | 'vscode' | 'reveal' | 'browser' | 'webview'; application?: string; title?: string; path?: string}): Promise<CustomOutputOpenResult>;
  customRunContinue(request: {attemptId: string; runId: string}): Promise<CustomRunSummary>;
  customRunRetry(request: {attemptId: string; runId: string}): Promise<CustomRunSummary>;
  customRunCancel(request: {attemptId: string; runId: string}): Promise<CustomRunSummary>;
@@ -278,6 +279,7 @@ export interface Workbench {
   beginCustomFromFingerprint(recordId: string, runId?: string | string[]): void; startCustomSelection(recordId: string): void; toggleCustomRunSelection(recordId: string, runId: string): void; cancelCustomSelection(): void; createCustomFromSelection(recordId: string): void;
   patchCustom(value: Partial<Pick<CustomDraftState, 'timeoutMs' | 'step'>>): void; removeCustomA6Model(key: string): void; setCustomProtocol(key: string | null, api: A6Protocol): void; toggleCustomToken(id: number): void; resetCustomSource(): void;
   setCustomDetailTab(runId: string, tab: CustomDetailTab): void; readCustomFile(runId: string, path: string): void; openCustomOutput(runId: string, mode: 'preview' | 'vscode' | 'reveal' | 'browser' | 'webview', application?: string, title?: string): Promise<CustomOutputOpenResult>; fetchCustomPreview(attemptId: string, runId: string): Promise<CustomOutputOpenResult>; openChannelInBrowser(attemptId: string, runId: string): Promise<CustomOutputOpenResult>; dismissPreview(): void; continueCustomRun(runId: string): void; cancelCustomRun(runId: string): void;
+  openCustomFile(runId: string, path: string, mode: 'webview' | 'reveal'): void;
   openA6(selectionId: string): void; patchA6(selectionId: string, value: Partial<Pick<A6Draft, 'name' | 'timeoutMs'>>): void;
   removeA6Model(selectionId: string, key: string): void; toggleA6Token(selectionId: string, tokenId: number): void;
   submitA6(selectionId: string): void;

@@ -46,6 +46,7 @@ export function CustomRunPage({ store,recordId,runId }: {
       canContinue={CONTINUABLE.includes(phase)&&summary.canContinue===true} continuing={entry?.action==='continue'} cancelling={entry?.action==='cancel'||Boolean(entry?.cancelRequested)}
       onTabChange={tab => store.actions.setCustomDetailTab(runId,tab)}
       onReadFile={path => store.actions.readCustomFile(runId,path)}
+      onOpenFile={(path, mode) => store.actions.openCustomFile(runId,path,mode)}
       onOpenOutput={mode => store.actions.openCustomOutput(runId,mode)}
       onRetry={() => store.actions.retryFailedSample(record.id,runId)}
       onContinue={() => store.actions.continueCustomRun(runId)}

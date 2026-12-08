@@ -3,7 +3,7 @@ import type { CustomDetailTab, CustomErrorDetail, CustomFileReadResult, CustomOu
 import { ChatFlowView } from '../../chatflow/ChatFlowView';
 import { Empty, Icon } from '../../components/common';
 import { CustomMetricsChart } from '../../components/CustomMetricsChart';
-import { CustomOutputActions } from './CustomOutputActions';
+import { CustomOutputActions, FILE_MANAGER_LABEL } from './CustomOutputActions';
 import { count, decimal, millis, rate, cost, fileSize, clock, outputLabel, CustomPhaseBadge, CUSTOM_BILLING_LABELS } from './presentation';
 import { CustomStepsView } from './CustomStepsView';
 
@@ -25,6 +25,7 @@ export interface CustomTaskViewProps {
   onContinue?(): void;
   onTabChange(tab: CustomDetailTab): void;
   onReadFile(path: string): void;
+  onOpenFile(path: string, mode: 'webview' | 'reveal'): void;
   onOpenOutput(mode: 'preview' | 'vscode' | 'reveal', application?: string): Promise<CustomOutputOpenResult>;
   onRetry(): void;
   retrying?: boolean;
@@ -59,12 +60,69 @@ export function ErrorDetailView({ detail }: { detail?: CustomErrorDetail | null 
     {detail.causes?.map((cause, index) => <section key={index}><h5>Cause #{index + 1}{cause.name ? ` · ${cause.name}` : ''}{cause.code ? ` · ${cause.code}` : ''}</h5><pre>{[cause.message, cause.stack].filter(Boolean).join('\n\n')}</pre></section>)}
   </details>;
 }
-function Files({ detail, file, loading, onReadFile, summary, onOpenOutput }: { detail: CustomRunDetail; file?: CustomFileReadResult; loading: boolean; onReadFile(path: string): void; summary: CustomRunSummary; onOpenOutput: CustomTaskViewProps['onOpenOutput'] }) {
+function FileRow({ item, selected, loading, onReadFile, onOpenFile }: {
+  item: CustomRunDetail['files'][number]; selected: boolean; loading: boolean;
+  onReadFile: CustomTaskViewProps['onReadFile']; onOpenFile: CustomTaskViewProps['onOpenFile'];
+}) {
+  const row = React.useRef<HTMLButtonElement>(null);
+  const menu = React.useRef<HTMLDivElement>(null);
+
+  const openMenu = (x: number, y: number) => {
+    const popup = menu.current;
+    if (!popup) return;
+    if (!popup.matches(':popover-open')) popup.showPopover();
+    const viewport = popup.ownerDocument.documentElement;
+    popup.style.left = `${Math.max(4, Math.min(x, viewport.clientWidth - popup.offsetWidth - 4))}px`;
+    popup.style.top = `${Math.max(4, Math.min(y, viewport.clientHeight - popup.offsetHeight - 4))}px`;
+    popup.querySelector<HTMLButtonElement>('button')?.focus();
+  };
+  const select = (mode: 'webview' | 'reveal') => {
+    menu.current?.hidePopover();
+    row.current?.focus();
+    onOpenFile(item.path, mode);
+  };
+  return <li onContextMenu={event => {
+    if (menu.current?.contains(event.target as Node)) return;
+    event.preventDefault();
+    openMenu(event.clientX, event.clientY);
+  }}>
+    <button ref={row} type="button" className="mit-custom-file-row" aria-pressed={selected} aria-haspopup="menu"
+      aria-disabled={loading || undefined} onClick={() => { if (!loading) onReadFile(item.path); }}
+      onKeyDown={event => {
+        if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return;
+        event.preventDefault();
+        const anchor = event.currentTarget.getBoundingClientRect();
+        openMenu(anchor.left, anchor.bottom);
+      }}><code>{item.path}</code><span>{fileSize(item.size)}</span></button>
+    <div ref={menu} popover="auto" role="menu" aria-label={`${item.path} 文件操作`} className="mit-custom-file-menu"
+      onKeyDown={event => {
+        const items = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('button'));
+        const index = items.indexOf(event.target as HTMLButtonElement);
+        switch (event.key) {
+          case 'ArrowDown': items[(index + 1) % items.length]?.focus(); break;
+          case 'ArrowUp': items[(index + items.length - 1) % items.length]?.focus(); break;
+          case 'Home': items[0]?.focus(); break;
+          case 'End': items[items.length - 1]?.focus(); break;
+          case 'Escape': event.currentTarget.hidePopover(); row.current?.focus(); break;
+          default: return;
+        }
+        event.preventDefault();
+        event.stopPropagation();
+      }}>
+      <button type="button" role="menuitem" tabIndex={-1} onClick={() => select('webview')}>在 WebView 中打开</button>
+      <button type="button" role="menuitem" tabIndex={-1} onClick={() => select('reveal')}>在{FILE_MANAGER_LABEL}中显示</button>
+    </div>
+  </li>;
+}
+function Files({ detail, file, loading, onReadFile, onOpenFile, summary, onOpenOutput }: {
+  detail: CustomRunDetail; file?: CustomFileReadResult; loading: boolean; summary: CustomRunSummary;
+  onReadFile: CustomTaskViewProps['onReadFile']; onOpenFile: CustomTaskViewProps['onOpenFile']; onOpenOutput: CustomTaskViewProps['onOpenOutput'];
+}) {
   const ready = summary.output.state === 'ready' && summary.output.validation === 'valid';
   return <div className="mit-custom-files">
     <div className="mit-custom-output-card"><div><strong>成果文件</strong><span className={`mit-custom-output-state is-${summary.output.state}`}>{outputLabel(summary)}</span></div><code>{summary.output.relativePath || '尚未声明成果路径'}</code><small>{summary.output.size === null ? '大小未知' : fileSize(summary.output.size)} · 由 Host 验证路径与格式</small><CustomOutputActions key={summary.id} ready={ready} path={summary.output.relativePath} onOpenOutput={onOpenOutput} /></div>
     <h4>沙箱文件 <span>{detail.files.length}</span></h4>
-    {detail.files.length ? <ul className="mit-custom-file-list">{detail.files.map(item => <li key={item.path}><button type="button" aria-pressed={file?.path === item.path} disabled={loading} onClick={() => onReadFile(item.path)}><code>{item.path}</code><span>{fileSize(item.size)}</span></button></li>)}</ul> : <Empty title="暂无文件">文件写入后由 Host 列出。</Empty>}
+    {detail.files.length ? <ul className="mit-custom-file-list">{detail.files.map(item => <FileRow key={item.path} item={item} selected={file?.path === item.path} loading={loading} onReadFile={onReadFile} onOpenFile={onOpenFile} />)}</ul> : <Empty title="暂无文件">文件写入后由 Host 列出。</Empty>}
     {loading && <p role="status" className="mit-custom-data-note">正在读取文件…</p>}
     {file && <section className="mit-custom-file-content" aria-label={`文件内容 ${file.path}`}><header><code>{file.path}</code><span>只读</span></header><pre>{file.text || '（空文件）'}</pre></section>}
   </div>;
@@ -96,7 +154,7 @@ function Permissions({ detail, summary }: { detail: CustomRunDetail; summary: Cu
   </div>;
 }
 export function CustomTaskView(props: CustomTaskViewProps) {
-  const { model, summary, detail, loading, error, actionError, cancelling, activeTab, file, fileLoading, canRetry, retrying, canCancel, canContinue, continuing, onContinue, onTabChange, onReadFile, onOpenOutput, onRetry, onCancel, onClose } = props;
+  const { model, summary, detail, loading, error, actionError, cancelling, activeTab, file, fileLoading, canRetry, retrying, canCancel, canContinue, continuing, onContinue, onTabChange, onReadFile, onOpenFile, onOpenOutput, onRetry, onCancel, onClose } = props;
   const tab = TABS.find(item => item.id === activeTab) || TABS[0];
   return <section className="mit-custom-detail" aria-label="自定义执行详情" aria-busy={loading}>
     <header className="mit-custom-detail-heading">
@@ -109,7 +167,7 @@ export function CustomTaskView(props: CustomTaskViewProps) {
       </div>
       <nav className="mit-custom-tabs" aria-label="执行详情分类">{TABS.map(item => <button type="button" key={item.id} aria-current={item.id === tab.id ? 'page' : undefined} className={item.id === tab.id ? 'is-active' : ''} onClick={() => onTabChange(item.id)}>{item.label}{item.id === 'files' && detail ? <span>{detail.files.length}</span> : null}</button>)}</nav>
       <div className="mit-custom-detail-actions">
-        <CustomPhaseBadge phase={summary.phase} />
+        <CustomPhaseBadge phase={summary.phase} autoRetries={summary.autoRetries} />
         <span>{count(summary.usage.requestCount)} 次请求</span>
         <span>{clock(summary.startedAt)} 开始</span>
       </div>
@@ -118,7 +176,7 @@ export function CustomTaskView(props: CustomTaskViewProps) {
     {summary.resumeError && <div className="mit-custom-error" role="alert"><strong>继续会话未启动</strong><p>{summary.resumeError.message}</p><ErrorDetailView detail={summary.resumeError.detail} /></div>}
     {actionError && <div className="mit-custom-error" role="alert">{actionError}</div>}
     {error && <div className="mit-custom-error" role="alert">{error}</div>}
-    <div className="mit-custom-detail-body" aria-label={tab.label}>{!detail ? !loading && <Empty title="详情暂不可用">{summary.phase === 'cancelled' ? '任务已取消，等待 Host 返回已保留的执行记录。' : '连接恢复后会继续读取已有运行数据。'}</Empty> : tab.id === 'chat' ? <Chat detail={detail} summary={summary} /> : tab.id === 'steps' ? <CustomStepsView requests={detail.requests} events={detail.events} summary={summary} truncated={detail.requestsTruncated} /> : tab.id === 'files' ? <Files detail={detail} file={file} loading={fileLoading} onReadFile={onReadFile} summary={summary} onOpenOutput={onOpenOutput} /> : tab.id === 'metrics' ? <Metrics detail={detail} summary={summary} /> : tab.id === 'billing' ? <Billing detail={detail} summary={summary} /> : <Permissions detail={detail} summary={summary} />}</div>
+    <div className="mit-custom-detail-body" aria-label={tab.label}>{!detail ? !loading && <Empty title="详情暂不可用">{summary.phase === 'cancelled' ? '任务已取消，等待 Host 返回已保留的执行记录。' : '连接恢复后会继续读取已有运行数据。'}</Empty> : tab.id === 'chat' ? <Chat detail={detail} summary={summary} /> : tab.id === 'steps' ? <CustomStepsView requests={detail.requests} events={detail.events} summary={summary} truncated={detail.requestsTruncated} /> : tab.id === 'files' ? <Files detail={detail} file={file} loading={fileLoading} onReadFile={onReadFile} onOpenFile={onOpenFile} summary={summary} onOpenOutput={onOpenOutput} /> : tab.id === 'metrics' ? <Metrics detail={detail} summary={summary} /> : tab.id === 'billing' ? <Billing detail={detail} summary={summary} /> : <Permissions detail={detail} summary={summary} />}</div>
     <footer className="mit-custom-detail-footer"><span>{summary.output.relativePath ? outputLabel(summary) : '成果尚未就绪'}{summary.continuations ? ` · 已继续 ${summary.continuations} 次` : ''}{summary.retries ? ` · 已重试 ${summary.retries} 次` : ''}{loading ? ' · 正在更新详情…' : ''}</span><div>{canCancel && <button type="button" className="mit-button mit-danger-text" disabled={cancelling || continuing} onClick={onCancel}><Icon name="stop" size={13} />{cancelling ? '正在取消…' : '取消此模型'}</button>}{canContinue && onContinue && <button type="button" className="mit-button" disabled={continuing} onClick={onContinue} title="在同一 DSH 会话中发送 continue，保留已有上下文与沙箱">{continuing ? '正在继续…' : '继续会话'}</button>}{canRetry && <button type="button" className="mit-button" disabled={retrying || continuing} onClick={onRetry} title="开头就失败时使用：同一轮次原位从头运行，新会话与新沙箱；旧请求保留在账本中"><Icon name="refresh" size={13} />{retrying ? '正在重试…' : '从头重试'}</button>}</div></footer>
   </section>;
 }

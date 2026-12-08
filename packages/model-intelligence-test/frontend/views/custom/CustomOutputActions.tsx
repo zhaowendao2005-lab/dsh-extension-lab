@@ -3,7 +3,7 @@ import type { CustomOutputOpenResult } from '../../types';
 import { Icon } from '../../components/common';
 
 const PLATFORM_HINT = typeof navigator !== 'undefined' ? (navigator.platform || navigator.userAgent) : '';
-const FILE_MANAGER_LABEL = /Mac|iPhone|iPad|iPod/i.test(PLATFORM_HINT)
+export const FILE_MANAGER_LABEL = /Mac|iPhone|iPad|iPod/i.test(PLATFORM_HINT)
   ? '访达'
   : /Win/i.test(PLATFORM_HINT)
     ? '资源管理器'

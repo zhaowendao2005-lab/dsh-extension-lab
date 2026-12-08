@@ -3996,6 +3996,11 @@ var TEXT_FORMATS = /* @__PURE__ */ new Map([
 ]);
 var FORMATS = new Set(TEXT_FORMATS.values());
 var PREVIEW_CSP = "default-src 'none';script-src 'unsafe-inline';style-src 'unsafe-inline';img-src data: blob:;font-src data:;connect-src 'none';media-src data: blob:;object-src 'none';frame-src 'none';form-action 'none';base-uri 'none';navigate-to 'none'";
+function isolatedPreview(content, path4) {
+  const html = `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${PREVIEW_CSP}"><meta name="referrer" content="no-referrer">
+${content}`;
+  return { html, path: path4 };
+}
 var SandboxError = class extends Error {
   constructor(code, message) {
     super(message);
@@ -4345,6 +4350,12 @@ async function makeSandbox(root, identity2, onFile, signal) {
     await visit(root, "", 0);
     return { files: files.sort((a, b) => a.path.localeCompare(b.path)), bytes, directories };
   };
+  const listedPath = async (value) => {
+    const relative = relativePath(value);
+    const { files } = await scan();
+    if (!files.some((file) => file.path === relative)) fail("FILE_NOT_FOUND", "The requested sandbox file is not in the file list.");
+    return relative;
+  };
   const openFile = async (value, extra) => {
     const target = await resolve(value, {}, extra);
     regularFile(target.stat);
@@ -4587,15 +4598,29 @@ async function makeSandbox(root, identity2, onFile, signal) {
       const read = await readBuffer(value);
       return { path: read.relative, text: utf8(read.buffer), previewable: formatOf(read.relative) === "html" && !protectedPath(read.relative) };
     }),
+    fileForReveal: (value) => run(async () => {
+      const target = await openFile(await listedPath(value));
+      try {
+        return { path: target.relative, absolute: target.absolute };
+      } finally {
+        await target.handle.close();
+      }
+    }),
+    previewFile: (value) => run(async () => {
+      const { relative, buffer } = await readBuffer(await listedPath(value));
+      const format = TEXT_FORMATS.get(path2.posix.extname(relative).toLowerCase());
+      if (format === "html" && !protectedPath(relative)) return isolatedPreview(utf8(buffer), relative);
+      const text4 = new TextDecoder2().decode(buffer).replace(/[&<>]/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[char]);
+      return isolatedPreview(`<pre style="white-space:pre-wrap;overflow-wrap:anywhere">
+${text4}</pre>`, relative);
+    }),
     output: () => run(() => outputInternal()),
     validateOutput: () => run(() => outputInternal()),
     preview: () => run(async () => {
       const output = await outputInternal();
       if (output.validation !== "valid" || output.format !== "html") return null;
       const read = await readBuffer(output.relativePath);
-      const html = `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${PREVIEW_CSP}"><meta name="referrer" content="no-referrer">
-${utf8(read.buffer)}`;
-      return { html, path: output.relativePath };
+      return isolatedPreview(utf8(read.buffer), output.relativePath);
     })
   };
 }
@@ -5820,6 +5845,28 @@ function createA6Stream({ key, api = "openai-completions", fetchImpl = globalThi
 var END = /* @__PURE__ */ new Set(["completed", "failed", "cancelled", "interrupted"]);
 var RESUMABLE = /* @__PURE__ */ new Set(["failed", "cancelled", "interrupted"]);
 var MAX_MODELS2 = 6;
+var MAX_AUTO_RETRIES = 2;
+var TRANSIENT_NETWORK_CODES = /* @__PURE__ */ new Set([
+  "A6_NETWORK",
+  "A6_TRUNCATED_STREAM",
+  "CUSTOM_TRUNCATED_STREAM",
+  "CUSTOM_STREAM_INTERRUPTED",
+  "ECONNRESET",
+  "ECONNREFUSED",
+  "EPIPE",
+  "ETIMEDOUT",
+  "EAI_AGAIN",
+  "ENETUNREACH",
+  "UND_ERR_CONNECT_TIMEOUT",
+  "UND_ERR_HEADERS_TIMEOUT",
+  "UND_ERR_SOCKET"
+]);
+function retryableFailure(error, detail, requests) {
+  const last = requests.at(-1);
+  const status = detail?.status ?? last?.error?.status ?? last?.httpStatus;
+  if (Number.isInteger(status) && status >= 400) return status === 408 || status === 429 || status >= 500 && status <= 599;
+  return [error?.code, last?.error?.code, ...(detail?.causes ?? []).map((cause) => cause.code), ...(last?.error?.detail?.causes ?? []).map((cause) => cause.code)].some((code) => TRANSIENT_NETWORK_CODES.has(code));
+}
 var REQUEST_CAP = 500;
 var TRIGGER_CAP = 120;
 var copy = (value) => JSON.parse(JSON.stringify(value));
@@ -6098,7 +6145,7 @@ var CustomCoordinator = class {
         this.active += 1;
         const control = { controller: new AbortController(), timer: null, promise: null, resume: data.resumeQueued === true };
         job.active.set(data.id, control);
-        control.promise = this.run(job, data, slot, control).catch(() => {
+        control.promise = this.run(job, data, slot, control).then(() => this.autoRetry(job, data, control)).catch(() => {
         }).finally(() => {
           this.active -= 1;
           job.active.delete(data.id);
@@ -6169,6 +6216,7 @@ var CustomCoordinator = class {
     let identity2, lockHeld = false, attemptedPin = false, sandbox, target;
     const resume = control.resume;
     let submitted = false;
+    let transientFailure = false;
     const onSubmitted = () => {
       submitted = true;
       if (!resume) return;
@@ -6303,6 +6351,7 @@ var CustomCoordinator = class {
         const detail = result.error ? `${result.error.code}: ${result.error.message}` : "";
         const failure2 = err("session-failed", result.outcome === "limited" ? "\u4F1A\u8BDD\u5DF2\u8FBE\u5230\u6267\u884C\u9884\u7B97" : `\u6A21\u578B\u4F1A\u8BDD\u672A\u5B8C\u6210${detail ? `\uFF08${detail}\uFF09` : ""}`);
         failure2.detail = result.error?.detail ?? null;
+        transientFailure = result.outcome === "failed" && result.error?.code !== "CUSTOM_BOUNDARY" && retryableFailure(result.error, failure2.detail, data.requests);
         throw failure2;
       }
       if (data.summary.output.state !== "ready") throw err("output-invalid", "\u4F1A\u8BDD\u5DF2\u7ED3\u675F\uFF0C\u4F46\u672A\u58F0\u660E\u6709\u6548\u8F93\u51FA\u6587\u4EF6");
@@ -6311,6 +6360,7 @@ var CustomCoordinator = class {
       if (data.summary.sandboxState === "preparing") data.summary.sandboxState = "failed";
       const phase = signal.aborted ? control.timeout ? "failed" : "cancelled" : "failed";
       const detail = error?.detail ?? errorDetail(error);
+      control.retryable = control.timeout || transientFailure || ["running", "tooling"].includes(data.summary.phase) && !(error instanceof FingerprintError) && retryableFailure(error, detail, data.requests);
       const raw = clipLine(detail?.message, 240);
       const failure2 = summaryError(control.timeout ? "timeout" : signal.aborted ? "cancelled" : error instanceof FingerprintError ? error.code : "execution-failed", control.timeout ? "\u6A21\u578B\u4F1A\u8BDD\u8D85\u65F6" : signal.aborted ? "\u4EFB\u52A1\u5DF2\u53D6\u6D88" : error instanceof FingerprintError ? error.message : `\u6A21\u578B\u4F1A\u8BDD\u6267\u884C\u5931\u8D25${raw ? `\uFF08${raw}\uFF09` : ""}`, data.summary.phase, detail);
       if (resume && !submitted) data.summary.resumeError = failure2;
@@ -6354,6 +6404,44 @@ var CustomCoordinator = class {
       this.timers.delete(data.id);
       data.summary.finishedAt = Date.now();
       this.aggregate(data);
+      this.update(job, data);
+      await this.save(data);
+    }
+  }
+  async autoRetry(job, data, control) {
+    if (!control.retryable || control.resume || data.summary.phase !== "failed" || data.summary.error?.code === "restore-failed") return;
+    const retries = data.summary.autoRetries ?? 0;
+    const stopPhase = () => control.cancelled || job.controller.signal.aborted;
+    const stopped = () => stopPhase() || this.closing || this.disposed || this.removed.has(data.recordId);
+    if (retries >= MAX_AUTO_RETRIES) return;
+    if (stopPhase()) {
+      await this.cancelQueued(job, data);
+      return;
+    }
+    if (stopped()) return;
+    const queued = this.makeRetry(job, data);
+    queued.summary.autoRetries = retries + 1;
+    try {
+      await this.clearRetrySandbox(data);
+      if (!stopped()) {
+        await this.save(queued);
+        if (!stopped()) {
+          job.runs[job.runs.indexOf(data)] = queued;
+          this.touch(job);
+          return;
+        }
+      }
+      data.root = null;
+      data.summary.sandboxState = "unknown";
+    } catch (error) {
+      if (error?.code !== "sandbox-cleanup-failed") {
+        data.root = null;
+        data.summary.sandboxState = "unknown";
+      }
+      data.summary.error.message += error?.code === "sandbox-cleanup-failed" ? "\u3002\u65E7\u6C99\u7BB1\u672A\u80FD\u6E05\u7406\uFF0C\u81EA\u52A8\u91CD\u8BD5\u505C\u6B62" : "\u3002\u672A\u80FD\u4FDD\u5B58\u81EA\u52A8\u91CD\u8BD5\u961F\u5217";
+    }
+    if (stopPhase()) await this.cancelQueued(job, data);
+    else {
       this.update(job, data);
       await this.save(data);
     }
@@ -6421,6 +6509,46 @@ var CustomCoordinator = class {
     this.activate(job.id);
     return accepted;
   }
+  makeRetry(job, previous) {
+    const now = Date.now();
+    const failure2 = previous.summary.error ?? previous.summary.resumeError ?? null;
+    const trail = { at: now, phase: previous.summary.phase, code: failure2?.code ?? null, message: failure2?.message ?? null, startedAt: previous.summary.startedAt, finishedAt: previous.summary.finishedAt, requestCount: previous.requests.length, executionIds: previous.requests.map((row) => row.executionId).filter(Boolean).slice(-24) };
+    return {
+      ...previous,
+      jobId: job.id,
+      resumeQueued: void 0,
+      root: null,
+      events: [],
+      requests: [],
+      revision: previous.revision + 1,
+      summary: {
+        ...previous.summary,
+        phase: "queued",
+        sessionId: null,
+        sandboxState: "preparing",
+        eventCount: 0,
+        startedAt: null,
+        updatedAt: now,
+        finishedAt: null,
+        output: { state: "none", relativePath: null, size: null, modifiedAt: null, validation: "pending" },
+        usage: emptyUsage(),
+        metrics: emptyMetrics(),
+        error: null,
+        resumeError: null,
+        canContinue: false,
+        continuations: 0,
+        retries: (previous.summary.retries ?? 0) + 1,
+        retryHistory: [...previous.summary.retryHistory ?? [], trail].slice(-10)
+      }
+    };
+  }
+  async clearRetrySandbox(data) {
+    try {
+      await removeSandbox({ root: data.root || path3.join(await this.dataRoot(), data.id), expectedRunId: data.id });
+    } catch {
+      throw err("sandbox-cleanup-failed", "\u65E7\u6C99\u7BB1\u672A\u80FD\u6E05\u7406\uFF0C\u672A\u91CD\u65B0\u542F\u52A8\u6B64\u6A21\u578B");
+    }
+  }
   /**
    * In-place retry for a run that died before (or instead of) producing a resumable session: the same
    * run id is reset to a fresh session and sandbox inside its original attempt. Earlier requests stay in
@@ -6443,39 +6571,13 @@ var CustomCoordinator = class {
     if (index < 0) throw err("not-found", "\u539F\u8F6E\u6B21\u672A\u627E\u5230\u6B64\u6A21\u578B\u8FD0\u884C");
     if (blocked(job) || !RESUMABLE.has(job.runs[index].summary.phase)) throw err("not-retryable", "\u6B64\u6A21\u578B\u5F53\u524D\u4E0D\u80FD\u91CD\u8BD5");
     const previous = job.runs[index];
-    try {
-      await removeSandbox({ root: previous.root || path3.join(await this.dataRoot(), runId), expectedRunId: runId });
-    } catch {
-      throw err("sandbox-cleanup-failed", "\u65E7\u6C99\u7BB1\u672A\u80FD\u6E05\u7406\uFF0C\u672A\u91CD\u65B0\u542F\u52A8\u6B64\u6A21\u578B");
-    }
-    const now = Date.now();
-    const failure2 = previous.summary.error ?? previous.summary.resumeError ?? null;
-    const trail = { at: now, phase: previous.summary.phase, code: failure2?.code ?? null, message: failure2?.message ?? null, startedAt: previous.summary.startedAt, finishedAt: previous.summary.finishedAt, requestCount: previous.requests.length, executionIds: previous.requests.map((row) => row.executionId).filter(Boolean).slice(-24) };
-    const queued = copy(previous);
-    delete queued.resumeQueued;
-    Object.assign(queued, { jobId: job.id, root: null, events: [], requests: [], revision: queued.revision + 1 });
-    queued.summary = {
-      ...queued.summary,
-      phase: "queued",
-      sessionId: null,
-      sandboxState: "preparing",
-      eventCount: 0,
-      startedAt: null,
-      updatedAt: now,
-      finishedAt: null,
-      output: { state: "none", relativePath: null, size: null, modifiedAt: null, validation: "pending" },
-      usage: emptyUsage(),
-      metrics: emptyMetrics(),
-      error: null,
-      resumeError: null,
-      canContinue: false,
-      continuations: 0,
-      retries: (queued.summary.retries ?? 0) + 1,
-      retryHistory: [...queued.summary.retryHistory ?? [], trail].slice(-10)
-    };
     const wasAborted = job.controller.signal.aborted;
+    const queued = this.makeRetry(job, previous);
     job.admitting = true;
+    let sandboxCleared = false;
     try {
+      await this.clearRetrySandbox(previous);
+      sandboxCleared = true;
       await this.save(queued);
       if (!wasAborted && job.controller.signal.aborted) throw err("task-cancelled", "\u672C\u8F6E\u5DF2\u505C\u6B62\uFF0C\u672A\u91CD\u65B0\u542F\u52A8\u6B64\u6A21\u578B");
       await bind(job.id, job.runs.map((item, i) => publicRun(i === index ? queued : item)), job.revision + 1);
@@ -6490,11 +6592,13 @@ var CustomCoordinator = class {
       });
       this.touch(job);
     } catch (error) {
-      previous.root = null;
-      previous.summary.sandboxState = "unknown";
-      previous.summary.canContinue = false;
-      await this.save(previous).catch(() => {
-      });
+      if (sandboxCleared) {
+        previous.root = null;
+        previous.summary.sandboxState = "unknown";
+        previous.summary.canContinue = false;
+        await this.save(previous).catch(() => {
+        });
+      }
       throw error;
     } finally {
       job.admitting = false;
@@ -6518,8 +6622,11 @@ var CustomCoordinator = class {
       throw err("not-running", "\u6B64\u6A21\u578B\u8FD0\u884C\u5F53\u524D\u672A\u7531\u8C03\u5EA6\u5668\u7BA1\u7406");
     }
     const control = job.active.get(runId);
-    if (control) control.controller.abort();
-    else if (data.summary.phase === "queued") await this.cancelQueued(job, data);
+    if (control) {
+      control.cancelled = true;
+      control.controller.abort();
+    }
+    if (data.summary.phase === "queued") await this.cancelQueued(job, data);
     this.pump();
     return publicRun(data);
   }
@@ -6621,17 +6728,21 @@ var CustomCoordinator = class {
     if (!data.root) throw err("sandbox-unavailable", "\u6C99\u7BB1\u5C1A\u672A\u5C31\u7EEA");
     return (await openSandbox({ root: data.root })).read(file);
   }
-  async open({ attemptId, runId, mode = "preview", application, title }) {
+  async open({ attemptId, runId, mode = "preview", application, title, path: file }) {
     const data = await this.load(attemptId, runId);
     if (!data.root) throw err("sandbox-unavailable", "\u6C99\u7BB1\u5C1A\u672A\u5C31\u7EEA");
     const sandbox = await openSandbox({ root: data.root });
-    const output = await sandbox.output();
-    if (output.state !== "ready") throw err("output-invalid", "\u8F93\u51FA\u6587\u4EF6\u4E0D\u5B58\u5728\u6216\u672A\u901A\u8FC7\u9A8C\u8BC1");
+    if (file !== void 0 && !["preview", "webview", "reveal"].includes(mode)) {
+      throw err("file-open-mode-invalid", "\u6C99\u7BB1\u6587\u4EF6\u4EC5\u652F\u6301 WebView \u9884\u89C8\u548C\u6587\u4EF6\u7BA1\u7406\u5668\u5B9A\u4F4D");
+    }
+    const output = file === void 0 ? await sandbox.output() : null;
+    if (output && output.state !== "ready") throw err("output-invalid", "\u8F93\u51FA\u6587\u4EF6\u4E0D\u5B58\u5728\u6216\u672A\u901A\u8FC7\u9A8C\u8BC1");
+    const relativePath2 = output?.relativePath ?? file;
     if (mode === "webview") {
-      const preview2 = await sandbox.preview();
+      const preview2 = await (output ? sandbox.preview() : sandbox.previewFile(file));
       if (!preview2) throw err("preview-unavailable", "\u6B64\u8F93\u51FA\u7C7B\u578B\u4E0D\u652F\u6301 WebView \u9884\u89C8\uFF0C\u8BF7\u5728\u6587\u4EF6\u4E2D\u67E5\u770B");
       const launched = await launchWebViewWindow({ html: preview2.html, title });
-      if (launched.opened) return { opened: true, path: output.relativePath };
+      if (launched.opened) return { opened: true, path: preview2.path };
       let opener;
       try {
         opener = this.ctx.get("sessionController");
@@ -6640,9 +6751,9 @@ var CustomCoordinator = class {
       }
       if (opener?.openWorkspacePath && opener.canOpenWorkspacePath?.()) {
         const opened = await opener.openWorkspacePath({ path: launched.filePath });
-        return { ...opened, path: output.relativePath };
+        return { ...opened, path: preview2.path };
       }
-      return { opened: false, path: output.relativePath };
+      return { opened: false, path: preview2.path };
     }
     if (mode === "vscode" || mode === "reveal") {
       let opener;
@@ -6652,19 +6763,19 @@ var CustomCoordinator = class {
         opener = null;
       }
       if (!opener?.openWorkspacePath || !opener.canOpenWorkspacePath?.()) throw err("opener-unavailable", "\u5F53\u524D\u8FD0\u884C\u65F6\u4E0D\u662F\u684C\u9762\u7248\uFF0C\u65E0\u6CD5\u5728\u672C\u673A\u5E94\u7528\u4E2D\u6253\u5F00\u6587\u4EF6");
-      const filename = path3.join(sandbox.root, output.relativePath);
+      const target = output ? { path: relativePath2, absolute: path3.join(sandbox.root, relativePath2) } : await sandbox.fileForReveal(file);
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 15e3);
       try {
         if (mode === "reveal") {
-          const opened2 = await opener.openWorkspacePath({ path: filename, action: "reveal" }, controller.signal);
-          return { ...opened2, path: output.relativePath };
+          const opened2 = await opener.openWorkspacePath({ path: target.absolute, action: "reveal" }, controller.signal);
+          return { ...opened2, path: target.path };
         }
-        const apps = (await opener.workspacePathApplications({ path: filename }, controller.signal)).map((item) => ({ id: String(item.id), name: String(item.name ?? item.id) }));
+        const apps = (await opener.workspacePathApplications({ path: target.absolute }, controller.signal)).map((item) => ({ id: String(item.id), name: String(item.name ?? item.id) }));
         const app = (application ? apps.find((item) => item.id === application) : null) ?? apps.find((item) => /visual studio code|^code$|vscode|vscodium|^code - insiders$/i.test(item.name));
-        if (!app) return { opened: false, path: output.relativePath, application: null, applications: apps };
-        const opened = await opener.openWorkspacePath({ path: filename, application: app.id }, controller.signal);
-        return { ...opened, path: output.relativePath, application: app, applications: apps };
+        if (!app) return { opened: false, path: target.path, application: null, applications: apps };
+        const opened = await opener.openWorkspacePath({ path: target.absolute, application: app.id }, controller.signal);
+        return { ...opened, path: target.path, application: app, applications: apps };
       } catch (error) {
         if (controller.signal.aborted) throw err("opener-timeout", "\u684C\u9762\u5E94\u7528 15 \u79D2\u5185\u6CA1\u6709\u54CD\u5E94");
         throw err("opener-failed", `\u684C\u9762\u6253\u5F00\u5931\u8D25\uFF1A${String(error?.message ?? error).slice(0, 300)}`);
@@ -6695,7 +6806,7 @@ var CustomCoordinator = class {
         clearTimeout(timer);
       }
     }
-    const preview = await sandbox.preview();
+    const preview = await (output ? sandbox.preview() : sandbox.previewFile(file));
     if (!preview) throw err("preview-unavailable", "\u6B64\u8F93\u51FA\u7C7B\u578B\u4E0D\u652F\u6301 HTML \u9884\u89C8\uFF0C\u8BF7\u5728\u6587\u4EF6\u4E2D\u67E5\u770B");
     return preview;
   }

@@ -20,6 +20,7 @@ export function outputLabel(summary: CustomRunSummary): string {
   if (summary.output.state === 'invalid' || summary.output.validation === 'invalid') return '验证失败';
   return summary.output.state === 'writing' ? '写入中' : '尚无成果';
 }
-export function CustomPhaseBadge({ phase }: { phase: CustomRunPhase }) {
-  return <span className={`mit-custom-phase is-${phase}`}><span aria-hidden="true" />{CUSTOM_PHASE_LABELS[phase]}</span>;
+export function CustomPhaseBadge({ phase, autoRetries }: { phase: CustomRunPhase; autoRetries?: number }) {
+  const label = phase === 'queued' && autoRetries ? `等待自动重试（第 ${autoRetries} 次）` : CUSTOM_PHASE_LABELS[phase];
+  return <span className={`mit-custom-phase is-${phase}`}><span aria-hidden="true" />{label}</span>;
 }

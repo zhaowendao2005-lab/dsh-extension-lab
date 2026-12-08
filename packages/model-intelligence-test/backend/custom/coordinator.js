@@ -15,6 +15,19 @@ import { errorDetail } from './errors.js';
 const END = new Set(['completed', 'failed', 'cancelled', 'interrupted']);
 const RESUMABLE = new Set(['failed', 'cancelled', 'interrupted']);
 const MAX_MODELS = 6;
+const MAX_AUTO_RETRIES = 2;
+const TRANSIENT_NETWORK_CODES = new Set([
+  'A6_NETWORK', 'A6_TRUNCATED_STREAM', 'CUSTOM_TRUNCATED_STREAM', 'CUSTOM_STREAM_INTERRUPTED',
+  'ECONNRESET', 'ECONNREFUSED', 'EPIPE', 'ETIMEDOUT', 'EAI_AGAIN', 'ENETUNREACH',
+  'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_SOCKET',
+]);
+
+function retryableFailure(error, detail, requests) {
+  const last = requests.at(-1);
+  const status = detail?.status ?? last?.error?.status ?? last?.httpStatus;
+  if (Number.isInteger(status) && status >= 400) return status === 408 || status === 429 || (status >= 500 && status <= 599);
+  return [error?.code, last?.error?.code, ...(detail?.causes ?? []).map(cause => cause.code), ...(last?.error?.detail?.causes ?? []).map(cause => cause.code)].some(code => TRANSIENT_NETWORK_CODES.has(code));
+}
 const REQUEST_CAP = 500;
 const TRIGGER_CAP = 120;
 const copy = value => JSON.parse(JSON.stringify(value));
@@ -260,11 +273,13 @@ export class CustomCoordinator {
         this.active += 1;
         const control = { controller: new AbortController(), timer: null, promise: null, resume: data.resumeQueued === true };
         job.active.set(data.id, control);
-        control.promise = this.run(job, data, slot, control).catch(() => {}).finally(() => {
-          this.active -= 1; job.active.delete(data.id); if (slot) job.slotBusy.delete(slot.tokenId);
-          this.settle(job);
-          this.pump();
-        });
+        control.promise = this.run(job, data, slot, control)
+          .then(() => this.autoRetry(job, data, control))
+          .catch(() => {}).finally(() => {
+            this.active -= 1; job.active.delete(data.id); if (slot) job.slotBusy.delete(slot.tokenId);
+            this.settle(job);
+            this.pump();
+          });
       }
     }
   }
@@ -323,6 +338,7 @@ export class CustomCoordinator {
     // A continuation resumes the same DSH session and sandbox; a fresh run creates both.
     const resume = control.resume;
     let submitted = false;
+    let transientFailure = false;
     const onSubmitted = () => {
       submitted = true;
       if (!resume) return;
@@ -423,6 +439,7 @@ export class CustomCoordinator {
         const detail = result.error ? `${result.error.code}: ${result.error.message}` : '';
         const failure = err('session-failed', result.outcome === 'limited' ? '会话已达到执行预算' : `模型会话未完成${detail ? `（${detail}）` : ''}`);
         failure.detail = result.error?.detail ?? null;
+        transientFailure = result.outcome === 'failed' && result.error?.code !== 'CUSTOM_BOUNDARY' && retryableFailure(result.error, failure.detail, data.requests);
         throw failure;
       }
       if (data.summary.output.state !== 'ready') throw err('output-invalid', '会话已结束，但未声明有效输出文件');
@@ -431,6 +448,7 @@ export class CustomCoordinator {
       if (data.summary.sandboxState === 'preparing') data.summary.sandboxState = 'failed';
       const phase = signal.aborted ? (control.timeout ? 'failed' : 'cancelled') : 'failed';
       const detail = error?.detail ?? errorDetail(error);
+      control.retryable = control.timeout || transientFailure || (['running', 'tooling'].includes(data.summary.phase) && !(error instanceof FingerprintError) && retryableFailure(error, detail, data.requests));
       const raw = clipLine(detail?.message, 240);
       const failure = summaryError(control.timeout ? 'timeout' : signal.aborted ? 'cancelled' : error instanceof FingerprintError ? error.code : 'execution-failed', control.timeout ? '模型会话超时' : signal.aborted ? '任务已取消' : error instanceof FingerprintError ? error.message : `模型会话执行失败${raw ? `（${raw}）` : ''}`, data.summary.phase, detail);
       if (resume && !submitted) data.summary.resumeError = failure;
@@ -458,6 +476,39 @@ export class CustomCoordinator {
       clearTimeout(this.timers.get(data.id)); this.timers.delete(data.id);
       data.summary.finishedAt = Date.now(); this.aggregate(data); this.update(job, data); await this.save(data);
     }
+  }
+  async autoRetry(job, data, control) {
+    if (!control.retryable || control.resume || data.summary.phase !== 'failed' || data.summary.error?.code === 'restore-failed') return;
+    const retries = data.summary.autoRetries ?? 0;
+    const stopPhase = () => control.cancelled || job.controller.signal.aborted;
+    const stopped = () => stopPhase() || this.closing || this.disposed || this.removed.has(data.recordId);
+    if (retries >= MAX_AUTO_RETRIES) return;
+    if (stopPhase()) { await this.cancelQueued(job, data); return; }
+    if (stopped()) return;
+
+    const queued = this.makeRetry(job, data);
+    queued.summary.autoRetries = retries + 1;
+    try {
+      await this.clearRetrySandbox(data);
+      if (!stopped()) {
+        await this.save(queued);
+        if (!stopped()) {
+          job.runs[job.runs.indexOf(data)] = queued;
+          this.touch(job);
+          return;
+        }
+      }
+      data.root = null;
+      data.summary.sandboxState = 'unknown';
+    } catch (error) {
+      if (error?.code !== 'sandbox-cleanup-failed') {
+        data.root = null;
+        data.summary.sandboxState = 'unknown';
+      }
+      data.summary.error.message += error?.code === 'sandbox-cleanup-failed' ? '。旧沙箱未能清理，自动重试停止' : '。未能保存自动重试队列';
+    }
+    if (stopPhase()) await this.cancelQueued(job, data);
+    else { this.update(job, data); await this.save(data); }
   }
   async recoveryAvailable(data, root = data.root) {
     if (!data.summary.sessionId || !root || data.summary.sandboxState !== 'ready') return false;
@@ -518,6 +569,24 @@ export class CustomCoordinator {
     this.activate(job.id);
     return accepted;
   }
+  makeRetry(job, previous) {
+    const now = Date.now();
+    const failure = previous.summary.error ?? previous.summary.resumeError ?? null;
+    const trail = { at: now, phase: previous.summary.phase, code: failure?.code ?? null, message: failure?.message ?? null, startedAt: previous.summary.startedAt, finishedAt: previous.summary.finishedAt, requestCount: previous.requests.length, executionIds: previous.requests.map(row => row.executionId).filter(Boolean).slice(-24) };
+    return {
+      ...previous, jobId: job.id, resumeQueued: undefined, root: null, events: [], requests: [], revision: previous.revision + 1,
+      summary: {
+        ...previous.summary, phase: 'queued', sessionId: null, sandboxState: 'preparing', eventCount: 0, startedAt: null, updatedAt: now, finishedAt: null,
+        output: { state: 'none', relativePath: null, size: null, modifiedAt: null, validation: 'pending' }, usage: emptyUsage(), metrics: emptyMetrics(),
+        error: null, resumeError: null, canContinue: false, continuations: 0, retries: (previous.summary.retries ?? 0) + 1, retryHistory: [...(previous.summary.retryHistory ?? []), trail].slice(-10),
+      },
+    };
+  }
+  async clearRetrySandbox(data) {
+    // Each run id owns one sandbox path. Remove that directory before creating the next session.
+    try { await removeSandbox({ root: data.root || path.join(await this.dataRoot(), data.id), expectedRunId: data.id }); }
+    catch { throw err('sandbox-cleanup-failed', '旧沙箱未能清理，未重新启动此模型'); }
+  }
   /**
    * In-place retry for a run that died before (or instead of) producing a resumable session: the same
    * run id is reset to a fresh session and sandbox inside its original attempt. Earlier requests stay in
@@ -540,23 +609,13 @@ export class CustomCoordinator {
     if (index < 0) throw err('not-found', '原轮次未找到此模型运行');
     if (blocked(job) || !RESUMABLE.has(job.runs[index].summary.phase)) throw err('not-retryable', '此模型当前不能重试');
     const previous = job.runs[index];
-    // The sandbox directory is named after the run id, so the old one must go before a fresh one can exist.
-    try { await removeSandbox({ root: previous.root || path.join(await this.dataRoot(), runId), expectedRunId: runId }); }
-    catch { throw err('sandbox-cleanup-failed', '旧沙箱未能清理，未重新启动此模型'); }
-    const now = Date.now();
-    const failure = previous.summary.error ?? previous.summary.resumeError ?? null;
-    const trail = { at: now, phase: previous.summary.phase, code: failure?.code ?? null, message: failure?.message ?? null, startedAt: previous.summary.startedAt, finishedAt: previous.summary.finishedAt, requestCount: previous.requests.length, executionIds: previous.requests.map(row => row.executionId).filter(Boolean).slice(-24) };
-    const queued = copy(previous);
-    delete queued.resumeQueued;
-    Object.assign(queued, { jobId: job.id, root: null, events: [], requests: [], revision: queued.revision + 1 });
-    queued.summary = {
-      ...queued.summary, phase: 'queued', sessionId: null, sandboxState: 'preparing', eventCount: 0, startedAt: null, updatedAt: now, finishedAt: null,
-      output: { state: 'none', relativePath: null, size: null, modifiedAt: null, validation: 'pending' }, usage: emptyUsage(), metrics: emptyMetrics(),
-      error: null, resumeError: null, canContinue: false, continuations: 0, retries: (queued.summary.retries ?? 0) + 1, retryHistory: [...(queued.summary.retryHistory ?? []), trail].slice(-10),
-    };
     const wasAborted = job.controller.signal.aborted;
+    const queued = this.makeRetry(job, previous);
     job.admitting = true;
+    let sandboxCleared = false;
     try {
+      await this.clearRetrySandbox(previous);
+      sandboxCleared = true;
       await this.save(queued);
       if (!wasAborted && job.controller.signal.aborted) throw err('task-cancelled', '本轮已停止，未重新启动此模型');
       await bind(job.id, job.runs.map((item, i) => publicRun(i === index ? queued : item)), job.revision + 1);
@@ -571,8 +630,10 @@ export class CustomCoordinator {
     } catch (error) {
       // A saved queue entry is never dispatched if the attempt binding failed; keep the old failure visible.
       // The old sandbox is already gone, so the run can no longer be continued either.
-      previous.root = null; previous.summary.sandboxState = 'unknown'; previous.summary.canContinue = false;
-      await this.save(previous).catch(() => {});
+      if (sandboxCleared) {
+        previous.root = null; previous.summary.sandboxState = 'unknown'; previous.summary.canContinue = false;
+        await this.save(previous).catch(() => {});
+      }
       throw error;
     } finally {
       job.admitting = false;
@@ -596,8 +657,11 @@ export class CustomCoordinator {
       throw err('not-running', '此模型运行当前未由调度器管理');
     }
     const control = job.active.get(runId);
-    if (control) control.controller.abort();
-    else if (data.summary.phase === 'queued') await this.cancelQueued(job, data);
+    if (control) {
+      control.cancelled = true;
+      control.controller.abort();
+    }
+    if (data.summary.phase === 'queued') await this.cancelQueued(job, data);
     this.pump();
     return publicRun(data);
   }
@@ -693,35 +757,39 @@ export class CustomCoordinator {
     const data = await this.load(attemptId, runId); if (!data.root) throw err('sandbox-unavailable', '沙箱尚未就绪');
     return (await openSandbox({ root: data.root })).read(file);
   }
-  async open({ attemptId, runId, mode = 'preview', application, title }) {
+  async open({ attemptId, runId, mode = 'preview', application, title, path: file }) {
     const data = await this.load(attemptId, runId); if (!data.root) throw err('sandbox-unavailable', '沙箱尚未就绪');
     const sandbox = await openSandbox({ root: data.root });
-    const output = await sandbox.output();
-    if (output.state !== 'ready') throw err('output-invalid', '输出文件不存在或未通过验证');
+    if (file !== undefined && !['preview', 'webview', 'reveal'].includes(mode)) {
+      throw err('file-open-mode-invalid', '沙箱文件仅支持 WebView 预览和文件管理器定位');
+    }
+    const output = file === undefined ? await sandbox.output() : null;
+    if (output && output.state !== 'ready') throw err('output-invalid', '输出文件不存在或未通过验证');
+    const relativePath = output?.relativePath ?? file;
     if (mode === 'webview') {
-      const preview = await sandbox.preview();
+      const preview = await (output ? sandbox.preview() : sandbox.previewFile(file));
       if (!preview) throw err('preview-unavailable', '此输出类型不支持 WebView 预览，请在文件中查看');
       const launched = await launchWebViewWindow({ html: preview.html, title });
-      if (launched.opened) return { opened: true, path: output.relativePath };
+      if (launched.opened) return { opened: true, path: preview.path };
       let opener; try { opener = this.ctx.get('sessionController'); } catch { opener = null; }
       if (opener?.openWorkspacePath && opener.canOpenWorkspacePath?.()) {
         const opened = await opener.openWorkspacePath({ path: launched.filePath });
-        return { ...opened, path: output.relativePath };
+        return { ...opened, path: preview.path };
       }
-      return { opened: false, path: output.relativePath };
+      return { opened: false, path: preview.path };
     }
     if (mode === 'vscode' || mode === 'reveal') {
       let opener; try { opener = this.ctx.get('sessionController'); } catch { opener = null; }
       if (!opener?.openWorkspacePath || !opener.canOpenWorkspacePath?.()) throw err('opener-unavailable', '当前运行时不是桌面版，无法在本机应用中打开文件');
-      const filename = path.join(sandbox.root, output.relativePath);
+      const target = output ? { path: relativePath, absolute: path.join(sandbox.root, relativePath) } : await sandbox.fileForReveal(file);
       const controller = new AbortController(); const timer = setTimeout(() => controller.abort(), 15_000);
       try {
-        if (mode === 'reveal') { const opened = await opener.openWorkspacePath({ path: filename, action: 'reveal' }, controller.signal); return { ...opened, path: output.relativePath }; }
-        const apps = (await opener.workspacePathApplications({ path: filename }, controller.signal)).map(item => ({ id: String(item.id), name: String(item.name ?? item.id) }));
+        if (mode === 'reveal') { const opened = await opener.openWorkspacePath({ path: target.absolute, action: 'reveal' }, controller.signal); return { ...opened, path: target.path }; }
+        const apps = (await opener.workspacePathApplications({ path: target.absolute }, controller.signal)).map(item => ({ id: String(item.id), name: String(item.name ?? item.id) }));
         const app = (application ? apps.find(item => item.id === application) : null) ?? apps.find(item => /visual studio code|^code$|vscode|vscodium|^code - insiders$/i.test(item.name));
-        if (!app) return { opened: false, path: output.relativePath, application: null, applications: apps };
-        const opened = await opener.openWorkspacePath({ path: filename, application: app.id }, controller.signal);
-        return { ...opened, path: output.relativePath, application: app, applications: apps };
+        if (!app) return { opened: false, path: target.path, application: null, applications: apps };
+        const opened = await opener.openWorkspacePath({ path: target.absolute, application: app.id }, controller.signal);
+        return { ...opened, path: target.path, application: app, applications: apps };
       } catch (error) {
         if (controller.signal.aborted) throw err('opener-timeout', '桌面应用 15 秒内没有响应');
         throw err('opener-failed', `桌面打开失败：${String(error?.message ?? error).slice(0, 300)}`);
@@ -742,7 +810,7 @@ export class CustomCoordinator {
         throw err('opener-failed', `桌面打开失败：${String(error?.message ?? error).slice(0, 300)}`);
       } finally { clearTimeout(timer); }
     }
-    const preview = await sandbox.preview();
+    const preview = await (output ? sandbox.preview() : sandbox.previewFile(file));
     if (!preview) throw err('preview-unavailable', '此输出类型不支持 HTML 预览，请在文件中查看');
     return preview;
   }
