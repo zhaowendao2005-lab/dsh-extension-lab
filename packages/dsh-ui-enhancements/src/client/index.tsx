@@ -169,6 +169,7 @@ class PickerController {
     reasoningByModel: {},
   }
   private readonly listeners = new Set<() => void>()
+  private catalogGeneration = 0
   private remote: any = null
   private activeSessionId = ''
   private sessions: any = null
@@ -219,9 +220,7 @@ class PickerController {
         ? { effortByModel: { ...this.state.effortByModel, [projected.key]: projected.effort } }
         : {}),
     })
-    if (this.state.providers.length === 0 && !this.state.loading) {
-      void this.refresh()
-    }
+    void this.refresh()
   }
 
   /**
@@ -260,15 +259,17 @@ class PickerController {
   /**
    * Resolve one model's thinking levels on first expand. The adapter reports
    * them from `resolveModelInfo`, which is too heavy to run for every model in
-   * the list, so it happens lazily and is cached for the rest of the session.
+   * the list. Results are cached until the next catalog refresh.
    */
-  ensureReasoning(option: ModelOption): void {
+  async ensureReasoning(option: ModelOption): Promise<void> {
     const key = option.value
+    const generation = this.catalogGeneration
     const known = this.state.reasoningByModel[key]
     // Known results stick; failures are retried on the next expand.
     if (known !== undefined && known !== 'loading' && !known.error) return
     if (known === 'loading') return
     const remember = (result: CatalogReasoningResult | 'loading'): void => {
+      if (generation !== this.catalogGeneration) return
       this.patch({ reasoningByModel: { ...this.state.reasoningByModel, [key]: result } })
     }
     if (!this.remote || typeof this.remote.reasoning !== 'function') {
@@ -276,21 +277,20 @@ class PickerController {
       return
     }
     remember('loading')
-    void Promise.resolve(this.remote.reasoning({ provider: option.providerId, model: option.modelId }))
-      .then((raw: unknown) => unwrapRemote<CatalogReasoningResult>(raw))
-      .then((result: CatalogReasoningResult) => {
-        remember({
-          efforts: Array.isArray(result?.efforts) ? result.efforts : [],
-          ...(typeof result?.defaultEffort === 'string' ? { defaultEffort: result.defaultEffort } : {}),
-          ...(typeof result?.error === 'string' ? { error: result.error } : {}),
-        })
+    try {
+      const raw = await this.remote.reasoning({ provider: option.providerId, model: option.modelId })
+      const result = unwrapRemote<CatalogReasoningResult>(raw)
+      remember({
+        efforts: Array.isArray(result?.efforts) ? result.efforts : [],
+        ...(typeof result?.defaultEffort === 'string' ? { defaultEffort: result.defaultEffort } : {}),
+        ...(typeof result?.error === 'string' ? { error: result.error } : {}),
       })
-      .catch((error: unknown) => {
-        remember({
-          efforts: [],
-          error: error instanceof Error ? error.message : '无法读取思考级别',
-        })
+    } catch (error) {
+      remember({
+        efforts: [],
+        error: error instanceof Error ? error.message : '无法读取思考级别',
       })
+    }
   }
 
   private refocus(): void {
@@ -299,14 +299,17 @@ class PickerController {
     restoreComposerFocus({ preferred })
   }
 
-  async refresh(): Promise<void> {
+  async refresh(expandedOption?: ModelOption): Promise<void> {
+    const generation = ++this.catalogGeneration
+    this.patch({ loading: true, error: undefined, reasoningByModel: {} })
+    if (expandedOption) void this.ensureReasoning(expandedOption)
     if (!this.remote || typeof this.remote.catalog !== 'function') {
       this.patch({ loading: false, error: '模型目录服务未连接，请稍后重试。' })
       return
     }
-    this.patch({ loading: true, error: undefined })
     try {
       const raw = await this.remote.catalog()
+      if (generation !== this.catalogGeneration) return
       const result = unwrapRemote<CatalogResult>(raw)
       this.patch({
         loading: false,
@@ -314,6 +317,7 @@ class PickerController {
         error: undefined,
       })
     } catch (error) {
+      if (generation !== this.catalogGeneration) return
       this.patch({
         loading: false,
         error: error instanceof Error ? error.message : '无法读取模型目录',
@@ -358,9 +362,9 @@ function ModelPickerRoot({
       effortByModel={pickerSnap.effortByModel}
       reasoningByModel={pickerSnap.reasoningByModel}
       onClose={(reason) => picker.close(reason === 'escape')}
-      onRefresh={() => void picker.refresh()}
+      onRefresh={(expandedOption) => void picker.refresh(expandedOption)}
       onEffortChange={(modelValue, effortId) => picker.setEffort(modelValue, effortId)}
-      onNeedReasoning={(option) => picker.ensureReasoning(option)}
+      onNeedReasoning={(option) => void picker.ensureReasoning(option)}
       onSelect={(option, effortId) => picker.select(ctx, option, effortId)}
     />
   )

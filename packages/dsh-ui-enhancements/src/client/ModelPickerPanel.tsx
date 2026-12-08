@@ -31,7 +31,7 @@ export interface ModelPickerPanelProps {
   /** Thinking levels resolved lazily per `provider:model`. */
   reasoningByModel: Record<string, CatalogReasoningResult | 'loading'>
   onClose: (reason: DismissReason) => void
-  onRefresh: () => void
+  onRefresh: (expandedOption?: ModelOption) => void
   onEffortChange: (modelValue: string, effortId: string) => void
   /** Ask the owner to resolve one model's thinking levels. */
   onNeedReasoning: (option: ModelOption) => void
@@ -328,6 +328,11 @@ export function ModelPickerPanel({
 
   React.useEffect(() => {
     if (!open) return
+    if (!categories.includes(category)) setCategory('all')
+  }, [open, categories, category])
+
+  React.useEffect(() => {
+    if (!open) return
     const activeEl = sidebarRef.current?.querySelector<HTMLElement>('button.is-active')
     activeEl?.scrollIntoView?.({ block: 'nearest' })
   }, [open, category])
@@ -345,10 +350,12 @@ export function ModelPickerPanel({
     row?.scrollIntoView?.({ block: 'nearest' })
   }, [open, expanded, effortByModel, reasoningByModel])
 
-  // The expanded model can disappear from the filtered list.
+  // A refresh can shorten the list or remove the expanded model.
   React.useEffect(() => {
-    if (expanded === null) return
-    if (!visible.some(({ item }) => item.value === expanded)) setExpanded(null)
+    setActiveIndex((index) => Math.min(index, Math.max(0, visible.length - 1)))
+    if (expanded !== null && !visible.some(({ item }) => item.value === expanded)) {
+      setExpanded(null)
+    }
   }, [expanded, visible])
 
   if (!open) return null
@@ -501,7 +508,7 @@ export function ModelPickerPanel({
           className="dsh-enh-mp-refresh"
           title="刷新模型目录"
           aria-label="刷新模型目录"
-          onClick={onRefresh}
+          onClick={() => onRefresh(expandedOption)}
         >
           <svg
             width="13"
