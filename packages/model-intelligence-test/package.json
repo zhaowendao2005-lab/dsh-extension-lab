@@ -1,6 +1,6 @@
 {
   "name": "model-intelligence-test",
-  "version": "3.0.53",
+  "version": "3.0.54",
   "private": true,
   "description": "真实模型指纹测试（lm-detector）与真实自定义 Agent 测试：每模型独立 DSH 会话与 UUID 沙箱、按模型并发、Chat/文件/指标/账单/权限详情，a6api 渠道固定与请求级账单对账，无模拟数据。",
   "type": "module",
@@ -36,7 +36,7 @@
     }
   },
   "engines": {
-    "dsh": ">=0.2.2-rc.1 <0.3.0-0",
+    "dsh": ">=0.3.0-rc.1 <0.4.0-0",
     "node": "^22.19.0 || >=24.0.0"
   },
   "dependencies": {
@@ -65,12 +65,12 @@
     "zustand": "5.0.8"
   },
   "peerDependencies": {
-    "@deepseek-ai/cordis": "^4.1.0",
-    "@deepseek-ai/dsh-credentials": ">=0.2.2-rc.1 <0.3.0-0",
-    "@deepseek-ai/dsh-llm": ">=0.2.2-rc.1 <0.3.0-0",
-    "@deepseek-ai/dsh-storage-domain": ">=0.2.2-rc.1 <0.3.0-0",
-    "@deepseek-ai/dsh-tool-executor-native": ">=0.2.2-rc.1 <0.3.0-0",
-    "@deepseek-ai/dsh-typert-protocol": ">=0.2.2-rc.1 <0.3.0-0"
+    "@deepseek-ai/cordis": "^4.2.0",
+    "@deepseek-ai/dsh-credentials": ">=0.3.0-rc.1 <0.4.0-0",
+    "@deepseek-ai/dsh-llm": ">=0.3.0-rc.1 <0.4.0-0",
+    "@deepseek-ai/dsh-storage-domain": ">=0.3.0-rc.1 <0.4.0-0",
+    "@deepseek-ai/dsh-tool-registry-native": ">=0.3.0-rc.1 <0.4.0-0",
+    "@deepseek-ai/dsh-typert-protocol": ">=0.3.0-rc.1 <0.4.0-0"
   },
   "peerDependenciesMeta": {
     "@deepseek-ai/cordis": {
@@ -88,17 +88,18 @@
     "@deepseek-ai/dsh-typert-protocol": {
       "optional": true
     },
-    "@deepseek-ai/dsh-tool-executor-native": {
+    "@deepseek-ai/dsh-tool-registry-native": {
       "optional": true
     }
   },
   "devDependencies": {
-    "@deepseek-ai/cordis": "4.1.0",
-    "@deepseek-ai/dsh-credentials": "0.2.2-rc.1",
-    "@deepseek-ai/dsh-llm": "0.2.2-rc.1",
-    "@deepseek-ai/dsh-storage-domain": "0.2.2-rc.1",
-    "@deepseek-ai/dsh-typert-protocol": "0.2.2-rc.1",
-    "@types/react": "19.2.2",
+    "@deepseek-ai/cordis": "4.2.0",
+    "@deepseek-ai/dsh-credentials": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-llm": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-storage-domain": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-tool-registry-native": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-typert-protocol": "0.3.0-rc.2",
+    "@types/react": "^19.3.0",
     "esbuild": "0.25.12",
     "postcss": "8.5.6",
     "tailwindcss": "3.4.19",

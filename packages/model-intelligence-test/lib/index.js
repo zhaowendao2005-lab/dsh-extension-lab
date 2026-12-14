@@ -2528,10 +2528,10 @@ var A6Intake = class {
     if (!["127.0.0.1", "localhost", "[::1]"].includes(url.hostname)) throw new A6Error("loopback-required", "\u9009\u62E9\u5BFC\u5165\u53E3\u4EC5\u5141\u8BB8\u672C\u673A DSH \u670D\u52A1");
     const disposers = [];
     try {
-      disposers.push(webServer.register({ kind: "exact", path: PATH, handler: (req, res) => this.handle(req, res) }));
-      disposers.push(webServer.register({ kind: "exact", path: "/mit-a6/report", handler: (req, res) => this.handle(req, res, true) }));
+      disposers.push(webServer.register({ kind: "exact", path: PATH, auth: "anonymous", handler: (req, res) => this.handle(req, res) }));
+      disposers.push(webServer.register({ kind: "exact", path: "/mit-a6/report", auth: "anonymous", handler: (req, res) => this.handle(req, res, true) }));
       for (const path4 of ["/mit-a6/userscript/install.user.js", "/mit-a6/userscript/update.meta.js"]) {
-        disposers.push(webServer.register({ kind: "exact", path: path4, handler: async (req, res) => {
+        disposers.push(webServer.register({ kind: "exact", path: path4, auth: "anonymous", handler: async (req, res) => {
           res.setHeader("Cache-Control", "no-store");
           res.setHeader("X-Content-Type-Options", "nosniff");
           if (!["GET", "HEAD"].includes(req.method)) {
@@ -4746,7 +4746,7 @@ async function removeSandbox({ root, expectedRunId, signal } = {}) {
 // backend/custom/session.js
 import { randomUUID as randomUUID4 } from "node:crypto";
 import { createUserMessage as createUserMessage2, LlmError } from "@deepseek-ai/dsh-llm";
-import { NativeToolExecutor } from "@deepseek-ai/dsh-tool-executor-native";
+import { NativeToolRegistry } from "@deepseek-ai/dsh-tool-registry-native";
 
 // backend/custom/errors.js
 var SECRET = /(sk-[A-Za-z0-9_-]{8,}|Bearer\s+[A-Za-z0-9._~+/=-]{8,}|"?(?:api[_-]?key|authorization|access[_-]?token)"?\s*[:=]\s*"?[^\s",}]{6,})/gi;
@@ -4965,7 +4965,7 @@ async function executeSession(ctx, { sessionId, provider, model, prompt, systemP
     const setup = (agentCtx, createdAgent) => {
       agent = createdAgent;
       scopeDisposers.push(agentCtx.tools.restrict({ allow: [] }));
-      scopeDisposers.push(agentCtx.tools.setExecutor(new NativeToolExecutor(agentCtx, () => 1)));
+      scopeDisposers.push(agentCtx.tools.setRoot(new NativeToolRegistry()));
       for (const definition of sandbox.tools) scopeDisposers.push(agentCtx.tools.register(definition));
       scopeDisposers.push(agentCtx.tools.guard((execution) => {
         if (execution.agent !== agent || !toolNames.has(execution.name)) return "Tool is outside this custom test";
@@ -6745,12 +6745,12 @@ var CustomCoordinator = class {
       if (launched.opened) return { opened: true, path: preview2.path };
       let opener;
       try {
-        opener = this.ctx.get("sessionController");
+        opener = this.ctx.get("desktopFiles");
       } catch {
         opener = null;
       }
-      if (opener?.openWorkspacePath && opener.canOpenWorkspacePath?.()) {
-        const opened = await opener.openWorkspacePath({ path: launched.filePath });
+      if (opener?.open && opener.canOpen?.()) {
+        const opened = await opener.open({ path: launched.filePath }, new AbortController().signal);
         return { ...opened, path: preview2.path };
       }
       return { opened: false, path: preview2.path };
@@ -6758,23 +6758,23 @@ var CustomCoordinator = class {
     if (mode === "vscode" || mode === "reveal") {
       let opener;
       try {
-        opener = this.ctx.get("sessionController");
+        opener = this.ctx.get("desktopFiles");
       } catch {
         opener = null;
       }
-      if (!opener?.openWorkspacePath || !opener.canOpenWorkspacePath?.()) throw err("opener-unavailable", "\u5F53\u524D\u8FD0\u884C\u65F6\u4E0D\u662F\u684C\u9762\u7248\uFF0C\u65E0\u6CD5\u5728\u672C\u673A\u5E94\u7528\u4E2D\u6253\u5F00\u6587\u4EF6");
+      if (!opener?.open || !opener.canOpen?.()) throw err("opener-unavailable", "\u5F53\u524D\u8FD0\u884C\u65F6\u4E0D\u662F\u684C\u9762\u7248\uFF0C\u65E0\u6CD5\u5728\u672C\u673A\u5E94\u7528\u4E2D\u6253\u5F00\u6587\u4EF6");
       const target = output ? { path: relativePath2, absolute: path3.join(sandbox.root, relativePath2) } : await sandbox.fileForReveal(file);
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 15e3);
       try {
         if (mode === "reveal") {
-          const opened2 = await opener.openWorkspacePath({ path: target.absolute, action: "reveal" }, controller.signal);
+          const opened2 = await opener.open({ path: target.absolute, action: "reveal" }, controller.signal);
           return { ...opened2, path: target.path };
         }
-        const apps = (await opener.workspacePathApplications({ path: target.absolute }, controller.signal)).map((item) => ({ id: String(item.id), name: String(item.name ?? item.id) }));
+        const apps = (await opener.applications({ path: target.absolute }, controller.signal)).map((item) => ({ id: String(item.id), name: String(item.name ?? item.id) }));
         const app = (application ? apps.find((item) => item.id === application) : null) ?? apps.find((item) => /visual studio code|^code$|vscode|vscodium|^code - insiders$/i.test(item.name));
         if (!app) return { opened: false, path: target.path, application: null, applications: apps };
-        const opened = await opener.openWorkspacePath({ path: target.absolute, application: app.id }, controller.signal);
+        const opened = await opener.open({ path: target.absolute, application: app.id }, controller.signal);
         return { ...opened, path: target.path, application: app, applications: apps };
       } catch (error) {
         if (controller.signal.aborted) throw err("opener-timeout", "\u684C\u9762\u5E94\u7528 15 \u79D2\u5185\u6CA1\u6709\u54CD\u5E94");
@@ -6786,18 +6786,18 @@ var CustomCoordinator = class {
     if (mode === "browser") {
       let opener;
       try {
-        opener = this.ctx.get("sessionController");
+        opener = this.ctx.get("desktopFiles");
       } catch {
         opener = null;
       }
-      if (!opener?.openWorkspacePath || !opener.canOpenWorkspacePath?.()) throw err("opener-unavailable", "\u5F53\u524D\u8FD0\u884C\u65F6\u4E0D\u662F\u684C\u9762\u7248\uFF0C\u65E0\u6CD5\u5728\u672C\u673A\u6D4F\u89C8\u5668\u4E2D\u6253\u5F00\u6587\u4EF6");
+      if (!opener?.open || !opener.canOpen?.()) throw err("opener-unavailable", "\u5F53\u524D\u8FD0\u884C\u65F6\u4E0D\u662F\u684C\u9762\u7248\uFF0C\u65E0\u6CD5\u5728\u672C\u673A\u6D4F\u89C8\u5668\u4E2D\u6253\u5F00\u6587\u4EF6");
       const filename = path3.join(sandbox.root, output.relativePath);
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 15e3);
       try {
-        const apps = (await opener.workspacePathApplications({ path: filename }, controller.signal)).map((item) => ({ id: String(item.id), name: String(item.name ?? item.id) }));
+        const apps = (await opener.applications({ path: filename }, controller.signal)).map((item) => ({ id: String(item.id), name: String(item.name ?? item.id) }));
         const browser = apps.find((item) => /chrome|safari|firefox|edge|arc|brave|chromium|opera|vivaldi/i.test(item.name));
-        const opened = await opener.openWorkspacePath({ path: filename, ...browser ? { application: browser.id } : {} }, controller.signal);
+        const opened = await opener.open({ path: filename, ...browser ? { application: browser.id } : {} }, controller.signal);
         return { ...opened, path: output.relativePath, application: browser ?? null, applications: apps };
       } catch (error) {
         if (controller.signal.aborted) throw err("opener-timeout", "\u684C\u9762\u5E94\u7528 15 \u79D2\u5185\u6CA1\u6709\u54CD\u5E94");

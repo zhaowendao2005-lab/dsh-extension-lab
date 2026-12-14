@@ -175,10 +175,10 @@ export class A6Intake {
     if (!['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)) throw new A6Error('loopback-required', '选择导入口仅允许本机 DSH 服务');
     const disposers = [];
     try {
-      disposers.push(webServer.register({ kind: 'exact', path: PATH, handler: (req, res) => this.handle(req, res) }));
-      disposers.push(webServer.register({ kind: 'exact', path: '/mit-a6/report', handler: (req, res) => this.handle(req, res, true) }));
+      disposers.push(webServer.register({ kind: 'exact', path: PATH, auth: 'anonymous', handler: (req, res) => this.handle(req, res) }));
+      disposers.push(webServer.register({ kind: 'exact', path: '/mit-a6/report', auth: 'anonymous', handler: (req, res) => this.handle(req, res, true) }));
       for (const path of ['/mit-a6/userscript/install.user.js', '/mit-a6/userscript/update.meta.js']) {
-        disposers.push(webServer.register({ kind: 'exact', path, handler: async (req, res) => {
+        disposers.push(webServer.register({ kind: 'exact', path, auth: 'anonymous', handler: async (req, res) => {
           res.setHeader('Cache-Control', 'no-store');
           res.setHeader('X-Content-Type-Options', 'nosniff');
           if (!['GET', 'HEAD'].includes(req.method)) { res.statusCode = 405; res.setHeader('Allow', 'GET, HEAD'); res.end(); return; }

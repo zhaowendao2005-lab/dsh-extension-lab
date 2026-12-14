@@ -5,7 +5,7 @@
  */
 import { randomUUID } from 'node:crypto';
 import { createUserMessage, LlmError } from '@deepseek-ai/dsh-llm';
-import { NativeToolExecutor } from '@deepseek-ai/dsh-tool-executor-native';
+import { NativeToolRegistry } from '@deepseek-ai/dsh-tool-registry-native';
 import { errorDetail } from './errors.js';
 
 const DEFAULT_LIMITS = Object.freeze({ maxRequests: 24, maxSteps: 24, maxToolCalls: 96, maxTokens: 8192, maxDurationMs: 180_000 });
@@ -221,7 +221,7 @@ export async function executeSession(ctx, { sessionId, provider, model, prompt, 
         agent = createdAgent;
         // Empty allow is valid DSH API: inherited/global tools disappear; scoped definitions remain.
         scopeDisposers.push(agentCtx.tools.restrict({ allow: [] }));
-        scopeDisposers.push(agentCtx.tools.setExecutor(new NativeToolExecutor(agentCtx, () => 1)));
+        scopeDisposers.push(agentCtx.tools.setRoot(new NativeToolRegistry()));
         for (const definition of sandbox.tools) scopeDisposers.push(agentCtx.tools.register(definition));
         scopeDisposers.push(agentCtx.tools.guard(execution => {
           if (execution.agent !== agent || !toolNames.has(execution.name)) return 'Tool is outside this custom test';

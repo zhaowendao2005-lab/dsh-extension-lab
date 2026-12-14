@@ -771,24 +771,24 @@ export class CustomCoordinator {
       if (!preview) throw err('preview-unavailable', '此输出类型不支持 WebView 预览，请在文件中查看');
       const launched = await launchWebViewWindow({ html: preview.html, title });
       if (launched.opened) return { opened: true, path: preview.path };
-      let opener; try { opener = this.ctx.get('sessionController'); } catch { opener = null; }
-      if (opener?.openWorkspacePath && opener.canOpenWorkspacePath?.()) {
-        const opened = await opener.openWorkspacePath({ path: launched.filePath });
+      let opener; try { opener = this.ctx.get('desktopFiles'); } catch { opener = null; }
+      if (opener?.open && opener.canOpen?.()) {
+        const opened = await opener.open({ path: launched.filePath }, new AbortController().signal);
         return { ...opened, path: preview.path };
       }
       return { opened: false, path: preview.path };
     }
     if (mode === 'vscode' || mode === 'reveal') {
-      let opener; try { opener = this.ctx.get('sessionController'); } catch { opener = null; }
-      if (!opener?.openWorkspacePath || !opener.canOpenWorkspacePath?.()) throw err('opener-unavailable', '当前运行时不是桌面版，无法在本机应用中打开文件');
+      let opener; try { opener = this.ctx.get('desktopFiles'); } catch { opener = null; }
+      if (!opener?.open || !opener.canOpen?.()) throw err('opener-unavailable', '当前运行时不是桌面版，无法在本机应用中打开文件');
       const target = output ? { path: relativePath, absolute: path.join(sandbox.root, relativePath) } : await sandbox.fileForReveal(file);
       const controller = new AbortController(); const timer = setTimeout(() => controller.abort(), 15_000);
       try {
-        if (mode === 'reveal') { const opened = await opener.openWorkspacePath({ path: target.absolute, action: 'reveal' }, controller.signal); return { ...opened, path: target.path }; }
-        const apps = (await opener.workspacePathApplications({ path: target.absolute }, controller.signal)).map(item => ({ id: String(item.id), name: String(item.name ?? item.id) }));
+        if (mode === 'reveal') { const opened = await opener.open({ path: target.absolute, action: 'reveal' }, controller.signal); return { ...opened, path: target.path }; }
+        const apps = (await opener.applications({ path: target.absolute }, controller.signal)).map(item => ({ id: String(item.id), name: String(item.name ?? item.id) }));
         const app = (application ? apps.find(item => item.id === application) : null) ?? apps.find(item => /visual studio code|^code$|vscode|vscodium|^code - insiders$/i.test(item.name));
         if (!app) return { opened: false, path: target.path, application: null, applications: apps };
-        const opened = await opener.openWorkspacePath({ path: target.absolute, application: app.id }, controller.signal);
+        const opened = await opener.open({ path: target.absolute, application: app.id }, controller.signal);
         return { ...opened, path: target.path, application: app, applications: apps };
       } catch (error) {
         if (controller.signal.aborted) throw err('opener-timeout', '桌面应用 15 秒内没有响应');
@@ -796,14 +796,14 @@ export class CustomCoordinator {
       } finally { clearTimeout(timer); }
     }
     if (mode === 'browser') {
-      let opener; try { opener = this.ctx.get('sessionController'); } catch { opener = null; }
-      if (!opener?.openWorkspacePath || !opener.canOpenWorkspacePath?.()) throw err('opener-unavailable', '当前运行时不是桌面版，无法在本机浏览器中打开文件');
+      let opener; try { opener = this.ctx.get('desktopFiles'); } catch { opener = null; }
+      if (!opener?.open || !opener.canOpen?.()) throw err('opener-unavailable', '当前运行时不是桌面版，无法在本机浏览器中打开文件');
       const filename = path.join(sandbox.root, output.relativePath);
       const controller = new AbortController(); const timer = setTimeout(() => controller.abort(), 15_000);
       try {
-        const apps = (await opener.workspacePathApplications({ path: filename }, controller.signal)).map(item => ({ id: String(item.id), name: String(item.name ?? item.id) }));
+        const apps = (await opener.applications({ path: filename }, controller.signal)).map(item => ({ id: String(item.id), name: String(item.name ?? item.id) }));
         const browser = apps.find(item => /chrome|safari|firefox|edge|arc|brave|chromium|opera|vivaldi/i.test(item.name));
-        const opened = await opener.openWorkspacePath({ path: filename, ...(browser ? { application: browser.id } : {}) }, controller.signal);
+        const opened = await opener.open({ path: filename, ...(browser ? { application: browser.id } : {}) }, controller.signal);
         return { ...opened, path: output.relativePath, application: browser ?? null, applications: apps };
       } catch (error) {
         if (controller.signal.aborted) throw err('opener-timeout', '桌面应用 15 秒内没有响应');
