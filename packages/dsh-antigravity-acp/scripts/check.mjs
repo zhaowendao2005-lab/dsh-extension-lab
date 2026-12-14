@@ -9,7 +9,7 @@ if(manifest.name!=='dsh-antigravity-acp') throw new Error('Unexpected package ro
 if(manifest.main!=='./lib/host/index.js'||manifest.exports['.']!==manifest.main) throw new Error('Host exports must target generated lib');
 if(!manifest.private||!/^0\.1\.\d+(?:-dev\.\d+)?$/.test(manifest.version)) throw new Error('Keep this release in the private 0.1 development-preview series');
 if(manifest.dependencies['@modelcontextprotocol/sdk']!=='1.26.0'||manifest.dependencies.ajv!=='8.17.1') throw new Error('Review pinned protocol dependencies before changing them');
-for(const [name,version] of Object.entries({'@deepseek-ai/cordis':'4.1.0','@deepseek-ai/dsh-error':'0.2.2-rc.3','@deepseek-ai/dsh-llm':'0.2.2-rc.3','@deepseek-ai/schemastery':'3.19.0'})) {
+for(const [name,version] of Object.entries({'@deepseek-ai/cordis':'4.2.0','@deepseek-ai/dsh-error':'0.3.0-rc.2','@deepseek-ai/dsh-llm':'0.3.0-rc.2','@deepseek-ai/schemastery':'3.20.0'})) {
   if(manifest.devDependencies?.[name]!==version) throw new Error(`Review pinned Runtime test dependency before changing ${name}`);
 }
 

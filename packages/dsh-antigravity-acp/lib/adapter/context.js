@@ -30,9 +30,11 @@ export async function projectRequest(options, {readImage, fileRequestText} = {})
     if (message.role === 'system') {
       if (message.content.some(block => block.type !== 'text')) throw new AcpError('ACP_CONTENT_UNSUPPORTED','系统提示仅支持文本。');
       const text = message.content.map(block => block.text).join('');
-      // Each nonempty DSH revision is complete. Empty retired tail nodes do
-      // not replace an active revision; a clear empties every live revision.
-      if (text) effectiveSystem = text;
+      // DSH 0.3 system messages carry accumulated section updates (including
+      // replacement and retirement notices) rather than one complete prompt:
+      // keep every nonempty revision in order. Empty retired tail nodes add
+      // nothing; a clear only arrives as a nonempty supersession notice.
+      if (text) effectiveSystem = [effectiveSystem, text].filter(Boolean).join('\n\n');
       continue;
     }
     // DSH emits developer records for tool updates. Arbitrary developer
