@@ -11,6 +11,7 @@ import {
   type PreparedAdapterCall,
   type StreamChunk,
 } from '@deepseek-ai/dsh-llm';
+import type { ImageAttachmentRef, ImageRequestTarget } from '@deepseek-ai/dsh-attachment';
 import { AntigravityAccountManager, type AccountRecord } from './accounts.ts';
 import { AntigravityCatalog } from './catalog.ts';
 import { AntigravityHttpClient, AntigravityUpstreamError } from './client.ts';
@@ -72,7 +73,7 @@ interface AttachmentImageVersionLike {
 interface AttachmentStoreLike {
   readImageRequest?: (
     ref: unknown,
-    target: { width: number; height: number; maxBytes: number },
+    target: { width: number; height: number; maxImageBytes: number; imageTargetBytes: number },
     signal?: AbortSignal,
   ) => Promise<AttachmentImageVersionLike>;
 }
@@ -503,13 +504,15 @@ export class AntigravityService {
     const resolved = new Map<string, ResolvedImageData>();
 
     for (const [id, ref] of refs.entries()) {
+      const maxBytes = toPositiveSafeInt(this.config.requestImageMaxBytes, 5_242_880);
       const target = {
         ...computeTargetDimensions(
           ref.width,
           ref.height,
           this.config.requestImagePixelBudget,
         ),
-        maxBytes: toPositiveSafeInt(this.config.requestImageMaxBytes, 5_242_880),
+        maxImageBytes: maxBytes,
+        imageTargetBytes: maxBytes,
       };
       const version = await attachments.readImageRequest(ref, target, signal);
       let access: ReturnType<typeof resolveImageAttachmentAccess>;
@@ -589,6 +592,23 @@ export class AntigravityAdapter extends LlmAdapter {
     return {
       id: PROVIDER_ID,
       name: PROVIDER_DISPLAY_NAME,
+    };
+  }
+
+  imageRequestTarget(
+    _provider: string,
+    _model: string,
+    image: ImageAttachmentRef,
+  ): ImageRequestTarget {
+    const maxBytes = toPositiveSafeInt(this.service.config.requestImageMaxBytes, 5_242_880);
+    return {
+      ...computeTargetDimensions(
+        image.width,
+        image.height,
+        this.service.config.requestImagePixelBudget,
+      ),
+      maxImageBytes: maxBytes,
+      imageTargetBytes: maxBytes,
     };
   }
 
