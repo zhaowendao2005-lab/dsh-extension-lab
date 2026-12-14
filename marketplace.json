@@ -386,6 +386,19 @@
       },
       "versions": [
         {
+          "version": "3.0.54",
+          "publishTimestamp": 1797258194,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/zhaowendao2005-lab/dsh-extension-lab",
+            "commit": "59b464520f2eea7eba7bd25ddaf38860f7f235e3",
+            "path": "packages/model-intelligence-test"
+          },
+          "engines": {
+            "dsh": ">=0.3.0-rc.1 <0.4.0-0"
+          }
+        },
+        {
           "version": "3.0.53",
           "publishTimestamp": 1796718723,
           "source": {
