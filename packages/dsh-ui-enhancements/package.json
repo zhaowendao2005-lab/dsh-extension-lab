@@ -1,6 +1,6 @@
 {
   "name": "dsh-ui-enhancements",
-  "version": "1.2.5",
+  "version": "1.2.6",
   "private": true,
   "description": "Standalone Swiss-modernist dialog and UI styling for DSH.",
   "type": "module",
@@ -41,15 +41,15 @@
     }
   },
   "engines": {
-    "dsh": ">=0.2.0-rc.1 <0.3.0-0",
+    "dsh": ">=0.3.0-rc.1 <0.4.0-0",
     "node": "^22.19.0 || >=24.0.0"
   },
   "dependencies": {
     "zod": "4.4.3"
   },
   "peerDependencies": {
-    "@deepseek-ai/cordis": "^4.1.0",
-    "@deepseek-ai/dsh-typert-protocol": ">=0.2.0-rc.1 <0.3.0-0",
+    "@deepseek-ai/cordis": "^4.2.0",
+    "@deepseek-ai/dsh-typert-protocol": ">=0.3.0-rc.1 <0.4.0-0",
     "@deepseek-ai/schemastery": "^3.19.0"
   },
   "peerDependenciesMeta": {
@@ -64,11 +64,11 @@
     }
   },
   "devDependencies": {
-    "@deepseek-ai/cordis": "4.1.0",
-    "@deepseek-ai/dsh-typert-protocol": "0.2.2-rc.1",
-    "@deepseek-ai/schemastery": "3.19.0",
-    "@types/react": "19.2.2",
-    "@types/react-dom": "19.2.2",
+    "@deepseek-ai/cordis": "4.2.0",
+    "@deepseek-ai/dsh-typert-protocol": "0.3.0-rc.2",
+    "@deepseek-ai/schemastery": "3.20.0",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
     "esbuild": "0.25.12",
     "typescript": "5.9.3"
   }

@@ -258,13 +258,15 @@ div[role="presentation"]:has(> [data-shortcut-modal="settings"]) {
   scrollbar-color: var(--swiss-hairline) transparent;
 }
 
-[data-shortcut-modal="settings"] > nav + div + div > * {
+[data-shortcut-modal="settings"] > nav + div + div > *,
+[data-shortcut-modal="settings"] > nav + div + div [data-slot="settings.section"] [data-slot-item] > * {
   box-sizing: border-box;
   width: 100% !important;
   max-width: none !important;
 }
 
-[data-shortcut-modal="settings"] > nav + div + div > * > * {
+[data-shortcut-modal="settings"] > nav + div + div > * > *,
+[data-shortcut-modal="settings"] > nav + div + div [data-slot="settings.section"] [data-slot-item] > * > * {
   box-sizing: border-box;
   width: 100%;
   max-width: none;
