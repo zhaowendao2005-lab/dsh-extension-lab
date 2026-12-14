@@ -26,6 +26,19 @@
       },
       "versions": [
         {
+          "version": "1.2.6",
+          "publishTimestamp": 1797258096,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/zhaowendao2005-lab/dsh-extension-lab",
+            "commit": "abe32a9eeacd507ad2162f71296eec45d720bd39",
+            "path": "packages/dsh-ui-enhancements"
+          },
+          "engines": {
+            "dsh": ">=0.3.0-rc.1 <0.4.0-0"
+          }
+        },
+        {
           "version": "1.2.5",
           "publishTimestamp": 1796718713,
           "source": {
