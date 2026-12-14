@@ -1421,6 +1421,19 @@
       },
       "versions": [
         {
+          "version": "0.1.4",
+          "publishTimestamp": 1797258243,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/zhaowendao2005-lab/dsh-extension-lab",
+            "commit": "ec3922bc80aca5c060a5a34e0db3031a9df2de4e",
+            "path": "packages/dsh-antigravity-acp"
+          },
+          "engines": {
+            "dsh": ">=0.3.0-rc.1 <0.4.0-0"
+          }
+        },
+        {
           "version": "0.1.3",
           "publishTimestamp": 1794804719,
           "source": {
