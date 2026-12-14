@@ -323,6 +323,19 @@
       },
       "versions": [
         {
+          "version": "1.0.3",
+          "publishTimestamp": 1797258121,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/zhaowendao2005-lab/dsh-extension-lab",
+            "commit": "5ccb4cb3fdc5dc195f7d4e9a3492f4a1fe7fc8dd",
+            "path": "packages/dsh-btw-side"
+          },
+          "engines": {
+            "dsh": ">=0.3.0-rc.1 <0.4.0-0"
+          }
+        },
+        {
           "version": "1.0.2",
           "publishTimestamp": 1794560841,
           "source": {
